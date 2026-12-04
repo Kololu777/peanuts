@@ -1,11 +1,11 @@
 # Peanuts Architecture Design
 
-OpenAI **dots** に着想を得た、**親エージェント（Root Mediator）** が人間と複数の **子エージェント（Claude Code CLI / Codex CLI）** を仲介するマルチエージェント・オーケストレーターの設計書です。
+OpenAI **dots** に着想を得た、**親エージェント（Root Mediator）** が人間と複数の **子エージェント（Claude Code CLI / Codex CLI / Antigravity CLI）** を仲介するマルチエージェント・オーケストレーターの設計書です。
 
-- **サブスク認証前提**: Pay-as-you-go APIキーではなく、既存のサブスクリプション認証済み `claude` CLI (`claude -p --output-format json --resume`) と `codex` CLI (`codex exec --json` / `codex exec --json resume`) をそのまま呼び出します（テスト・オフライン確認用の `mock` プロバイダも同梱）。
-- **再帰的委譲（Agent-to-Agent）**: 親エージェントは複数テーマを子エージェント（Claude / Codex）に振り分け、子エージェントも最大深度 `MAX_DEPTH` の範囲内でさらに孫エージェントへ委譲できます。
+- **サブスク認証前提**: Pay-as-you-go APIキーではなく、既存のサブスクリプション認証済み `claude` CLI (`claude -p --output-format stream-json --resume`)、`codex` CLI (`codex exec --json` / `codex exec --json resume`)、`agy` CLI (`agy -p --output-format stream-json --resume`) をそのまま呼び出します（テスト・オフライン確認用の `mock` プロバイダも同梱）。
+- **再帰的委譲（Agent-to-Agent）**: 親エージェントは複数テーマを子エージェント（Claude / Codex / AGY）に振り分け、子エージェントも最大深度 `MAX_DEPTH` の範囲内でさらに孫エージェントへ委譲できます。
 - **マルチターン永続化**: SQLite にスレッド/テーマ、エージェントツリー、プロバイダ側 `session_id` / `thread_id`、メッセージ履歴、委譲状態、イベントログ（シーケンス番号付き）を保存します。
-- **Web + React 即時移行構成**: コアは FastAPI（REST + WebSocket + OpenAPI スキーマ）として公開し、Textual TUI も完全にその API クライアントとして動作します。将来 React フロントエンドを載せる際はそのまま同じエンドポイントに接続できます。
+- **TUI と Web の共通 API**: Textual TUI と TypeScript / React の Web フロントエンドが同じ FastAPI に接続します。Web は REST で状態を取得し、WebSocket の通知を受けて表示を更新します。
 
 ---
 
@@ -15,7 +15,7 @@ OpenAI **dots** に着想を得た、**親エージェント（Root Mediator）*
 flowchart LR
     subgraph Clients["Clients (差し替え可能)"]
         TUI["Textual TUI\n(peanuts tui)"]
-        WEB["将来の Web + React\n(OpenAPI + WS)"]
+        WEB["Web + React\n(REST + WS)"]
     end
 
     subgraph Server["FastAPI Backend (peanuts serve)"]
@@ -30,8 +30,9 @@ flowchart LR
     end
 
     subgraph Runners["CLI Agent Runners (サブスク認証)"]
-        CLAUDE["ClaudeRunner\nclaude -p --output-format json --resume"]
+        CLAUDE["ClaudeRunner\nclaude -p --output-format stream-json --resume"]
         CODEX["CodexRunner\ncodex exec --json [resume]"]
+        AGY["AgyRunner\nagy -p --output-format stream-json --resume"]
         MOCK["MockRunner\nオフライン / テスト用"]
     end
 
@@ -196,7 +197,7 @@ sequenceDiagram
 
 ### 4.1 Worktree 分離 + 単一 Integrator (`spec/PeanutsMergeQueue.tla`)
 
-並列コーディング時のファイル競合を防ぐため、以下を [PeanutsMergeQueue.tla](file:///home/ryoyoshikai/ghq/github.com/Kololu777/peanuts/spec/PeanutsMergeQueue.tla) で別途モデル検査しました：
+並列コーディング時のファイル競合を防ぐため、以下を [PeanutsMergeQueue.tla](../spec/PeanutsMergeQueue.tla) で別途モデル検査しました：
 
 - **起動時ブランチ排他ロック (`flock`)**: `<git-common-dir>/peanuts-locks/<branch-hash>.lock` により、`ghq` の有無に関わらず同一リポジトリ＆同一ブランチでの 2 重起動を拒否。
 - **開いたブランチ＝親ブランチ**: 子エージェントは `.peanuts/worktrees/<agent_id>` (`peanuts/<theme>-<id>`) で完全に独立作業し、ターン終了時に自動コミットして `merge_jobs` キューへ投入。
@@ -206,11 +207,11 @@ sequenceDiagram
 
 ---
 
-## 5. Web + React 即時移行インターフェース
+## 5. TUI と Web の共通インターフェース
 
 TUI はバックエンドの内部実装を一切 import せず、以下の REST + WebSocket 契約のみを利用します。
 
-- `GET /api/v1/health` — サーバー疎通・利用可能CLIプロバイダ (`claude`, `codex`, `mock`) の確認
+- `GET /api/v1/health` — サーバー疎通・利用可能CLIプロバイダ (`claude`, `codex`, `agy`, `mock`) の確認
 - `GET /api/v1/state` — 全エージェントツリー・テーマ一覧・未回答質問・最新 `seq` のスナップショット取得
 - `POST /api/v1/messages` — 人間から親エージェント（または特定テーマ/エージェント）へメッセージ送信
 - `GET /api/v1/agents/{agent_id}/messages` — 指定エージェントのマルチターン会話履歴取得

@@ -20,7 +20,11 @@ dependencies = [
 ]
 
 [project.scripts]
-peanuts = "peanuts.cli:main"
+peanuts = "peanuts1.cli:main"
+peanuts1 = "peanuts1.cli:main"
+peanuts2 = "peanuts2.cli:main"
+peanuts-bot-cron = "bots.cron.cli:main"
+peanuts-tool-report-hook = "tools.report_hook.cli:main"
 
 [dependency-groups]
 dev = [
@@ -29,13 +33,17 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.17.6",
-    "ty>=0.0.109",
+    "ty>=1.0.0",
 ]
 
+[tool.hatch.build]
+artifacts = ["src/peanuts1/_web/**", "src/peanuts2/_web/**"]
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/peanuts"]
+packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/tools"]
 
 [tool.pytest.ini_options]
+addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
@@ -46,6 +54,22 @@ python-version = "3.12"
 
 [tool.ty.src]
 include = ["src", "tests"]
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+disjoint-cast = "error"
+division-by-zero = "error"
+dynamic-function-decorator-return = "error"
+missing-override-decorator = "error"
+missing-type-argument = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-cast = "error"
+unsound-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "error"
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
 
 [tool.ruff]
 line-length = 120

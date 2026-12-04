@@ -1,0 +1,78 @@
+# Peanuts standalone cron bot example configuration
+#
+# Run:
+#   python -m bots.cron run -c src/bots/cron/cron.example.toml
+#   peanuts-bot-cron run -c src/bots/cron/cron.example.toml
+
+timezone = "Asia/Tokyo"
+tick_seconds = 1.0
+log_level = "INFO"
+
+# Optional per-job memory and run-log layout:
+#   memory/<job-name>/MEMORY.md
+#   memory/<job-name>/latest.md
+#   memory/<job-name>/runs/YYYY-MM-DDTHH-MM-SS.md
+# memory_dir = "./memory"
+# max_run_logs = 30
+# clean_orphan_memory = false
+
+# Optional global output sinks (applied to every job unless inherit_outputs = false):
+#
+# 1) Append standardized JSON events to a JSONL file (outbox / audit log)
+# [[outputs]]
+# name = "events-log"
+# type = "jsonl"
+# path = "./outbox/events.jsonl"
+# when = "always"
+#
+# 2) Post to Slack Incoming Webhook (or any HTTP endpoint) on failure
+# [[outputs]]
+# name = "slack-alerts"
+# type = "webhook"
+# url = "${SLACK_WEBHOOK_URL}"
+# when = "on_failure"
+# [outputs.payload]
+# text = "[{status}] {job_name} (rc={returncode})\n{stdout}\n{stderr}"
+#
+# 3) Pipe standardized event JSON to another microservice bot (e.g. Quickshell inbox / Slack / Linear)
+# [[outputs]]
+# name = "quickshell-inbox"
+# type = "command"
+# command = ["peanuts-cron", "ingest"]
+# when = "always"
+#
+# [[outputs]]
+# name = "linear-triage"
+# type = "command"
+# command = ["peanuts-bot-linear", "from-cron"]
+# when = "on_failure"
+
+[[jobs]]
+name = "heartbeat"
+schedule = "*/5 * * * *"
+command = ["echo", "cron bot alive"]
+timeout_seconds = 30
+overlap = "skip"
+
+[[jobs]]
+name = "hourly-shell-check"
+schedule = "@hourly"
+command = "date -Iseconds && uname -s"
+enabled = false
+timeout_seconds = 15
+overlap = "skip"
+
+# Example: invoke an AI agent CLI (claude / codex / agy) with per-job memory
+# [[jobs]]
+# name = "daily-git-digest"
+# schedule = "0 9 * * MON-FRI"
+# command = [
+#   "claude", "-p",
+#   "Read {memory_file} for previous notes, summarize commits from the last 24 hours in 3 bullet points, and update {memory_file}."
+# ]
+# cwd = "."
+# timeout_seconds = 300
+# overlap = "skip"
+#
+# [jobs.env]
+# LANG = "C.UTF-8"

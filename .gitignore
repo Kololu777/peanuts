@@ -10,3 +10,6 @@ dist/
 build/
 *.egg-info/
 states/
+web/node_modules/
+src/peanuts1/_web/
+src/peanuts2/_web/
