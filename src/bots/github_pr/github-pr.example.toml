@@ -1,0 +1,63 @@
+# Example configuration for `bots.github_pr` (event-driven GitHub PR subscriber bot)
+# Validate: uv run peanuts-bot-github-pr validate -c src/bots/github_pr/github-pr.example.toml
+# Run:      uv run peanuts-bot-github-pr run -c src/bots/github_pr/github-pr.example.toml
+
+log_level = "INFO"
+dedup_cache_size = 1000
+
+# Persistent PR & CI check state store (tracks success / failure / pending / not_run per head_sha)
+state_file = "./state/pr-status.json"
+
+[required_checks]
+"Kololu777/peanuts" = ["pytest", "ruff", "ty"]
+
+# Global security allowlists (applied before all rules; uncomment to enforce):
+# allowed_authors = ["Kololu777"]
+# allowed_senders = ["Kololu777"]
+# allowed_author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
+# ignore_forks = true
+
+[server]
+enabled = true
+host = "127.0.0.1"
+port = 8787
+path = "/webhook"
+health_path = "/healthz"
+# secret = "${GITHUB_WEBHOOK_SECRET}"
+
+[relay]
+enabled = false
+url = "${SMEE_URL}"
+# secret = "${GITHUB_WEBHOOK_SECRET}"
+# verify_signature = "if_raw"
+
+[[outputs]]
+name = "pr-events-jsonl"
+type = "jsonl"
+path = "./outbox/pr-events.jsonl"
+when = "always"
+
+[[rules]]
+name = "pr-lifecycle"
+repos = ["Kololu777/peanuts"]
+events = ["pull_request"]
+actions = ["opened", "reopened", "ready_for_review", "synchronize", "merged"]
+ignore_drafts = true
+concurrency = "per_pr_queue"
+command = ["echo", "[{action}] {repo}#{pr_number} {pr_title} ({pr_url})"]
+timeout_seconds = 60
+
+[[rules]]
+name = "pr-reviews-and-comments"
+repos = ["Kololu777/peanuts"]
+events = ["pull_request_review", "pull_request_review_comment", "issue_comment"]
+actions = ["submitted", "created"]
+# No `command` -> matched events are forwarded directly to [[outputs]]
+
+[[rules]]
+name = "pr-ci-failures"
+repos = ["Kololu777/peanuts"]
+events = ["check_run", "check_suite"]
+actions = ["completed"]
+base_branches = ["main"]
+check_conclusions = ["failure", "timed_out"]

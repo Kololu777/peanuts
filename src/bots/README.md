@@ -18,3 +18,4 @@
 | Bot | パス | 設計書 | 説明 |
 | --- | --- | --- | --- |
 | `cron` | [src/bots/cron](cron/README.md) | [docs/bots-cron-architecture.md](../../docs/bots-cron-architecture.md) | TOML 設定でコマンドや AI CLI を cron 式で定期実行するスケジューラ bot |
+| `github_pr` | [src/bots/github_pr](github_pr/README.md) | [docs/bots-github-pr-architecture.md](../../docs/bots-github-pr-architecture.md) | Webhook 受信＆SSE リレー (`smee.io`) 両対応のサブスクライバー型 GitHub PR 監視 bot |

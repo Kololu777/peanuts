@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from tools.report_hook.config import ReportHookConfig, StateConfig
 from tools.report_hook.evaluator import evaluate_trigger
-from tools.report_hook.metrics import TurnMetrics, collect_turn_metrics
+from tools.report_hook.metrics import TurnMetrics, collect_turn_metrics, extract_turn_fingerprint
 from tools.report_hook.providers import (
     ALL_PROVIDERS,
     ProviderChoice,
@@ -27,9 +28,13 @@ from tools.report_hook.state import (
     arm_printer_test,
     clear_armed_test,
     consume_armed_test,
+    has_fired_for_turn,
     is_in_cooldown,
+    read_git_baseline,
     read_test_receipt,
     record_cooldown,
+    record_fired_turn,
+    write_git_baseline,
     write_test_receipt,
 )
 
@@ -86,10 +91,19 @@ def run_hook_pipeline(
         _log(fired=False, kind="guard", skip_reason=inp.skip_reason)
         return format_stop_response(inp.provider, fire=False)
 
+    # 1b. Per-turn idempotency guard (prevents infinite loops even if a CLI omits continuationActive/stop_hook_active)
+    turn_fp = extract_turn_fingerprint(inp.transcript_path)
+    turn_key = f"{inp.provider}:{inp.conversation_id}:{turn_fp}" if (inp.conversation_id and turn_fp) else ""
+    if turn_key and has_fired_for_turn(state_dir, turn_key):
+        _log(fired=False, kind="guard", skip_reason="already_fired_for_turn")
+        return format_stop_response(inp.provider, fire=False)
+
     # 2. Check one-shot armed printer test before normal threshold evaluation
     armed = consume_armed_test(state_dir, provider=inp.provider, now=ref_now)
     if armed is not None:
         decision = trigger_decision_value(inp.provider)
+        if turn_key:
+            record_fired_turn(state_dir, turn_key, now=ref_now)
         write_test_receipt(
             state_dir,
             TestReceipt(
@@ -119,17 +133,30 @@ def run_hook_pipeline(
         return format_stop_response(inp.provider, fire=False)
 
     # 5. Collect metrics & evaluate trigger rules
-    metrics = collect_turn_metrics(
+    # Share git baseline per repo (cwd) so edits completed by parallel agents in the same repo
+    # do not bleed into subsequent turns of other conversations.
+    baseline_key = f"repo:{inp.cwd.resolve()}" if inp.cwd is not None else ""
+    prev_snapshot = read_git_baseline(state_dir, baseline_key) if cfg.trigger.diff_scope == "turn" else None
+
+    metrics, current_snapshot = collect_turn_metrics(
         transcript_path=inp.transcript_path,
         cwd=inp.cwd,
         exclude_paths=cfg.trigger.exclude_paths,
         respect_gitignore=cfg.trigger.respect_gitignore,
         include_untracked=cfg.trigger.include_untracked,
+        diff_scope=cfg.trigger.diff_scope,
+        previous_git_snapshot=prev_snapshot,
         now=ref_now,
     )
+    # Persist current git snapshot so the next turn measures only new changes since this turn
+    if baseline_key and metrics.git_available:
+        write_git_baseline(state_dir, baseline_key, current_snapshot, now=ref_now)
+
     evaluation = evaluate_trigger(cfg.trigger, cfg.prompt, metrics)
 
     if evaluation.should_fire:
+        if turn_key:
+            record_fired_turn(state_dir, turn_key, now=ref_now)
         record_cooldown(state_dir, inp.conversation_id, now=ref_now)
         _log(
             fired=True,
@@ -171,38 +198,62 @@ def _write_synthetic_transcript(
     duration_seconds: float,
     tool_calls: int,
     assistant_turns: int,
+    edited_files: int = 0,
+    edited_lines: int = 0,
 ) -> None:
     start_ts = (now - timedelta(seconds=duration_seconds)).isoformat().replace("+00:00", "Z")
     end_ts = now.isoformat().replace("+00:00", "Z")
     lines: list[dict[str, object]] = []
 
+    file_count = max(0, edited_files)
+    per_file_lines = max(1, (edited_lines + file_count - 1) // file_count) if file_count > 0 else 0
+    synthetic_content = "".join(f"line_{i} = {i}\n" for i in range(per_file_lines))
+
     if provider == "agy":
         lines.append({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": start_ts})
+        edit_calls: list[dict[str, object]] = [
+            {
+                "name": "write_file",
+                "args": {
+                    "Path": json.dumps(f"mod_{idx}.py"),
+                    "Content": json.dumps(synthetic_content),
+                },
+            }
+            for idx in range(file_count)
+        ]
+        extra_tools = max(0, tool_calls - len(edit_calls))
+        all_calls = edit_calls + [{"name": "run_command", "args": {}} for _ in range(extra_tools)]
         turns = max(1, assistant_turns)
-        # Distribute tool calls across assistant turns
-        remaining_tools = tool_calls
         for idx in range(turns):
-            chunk = remaining_tools if idx == turns - 1 else (1 if remaining_tools > 0 else 0)
-            remaining_tools -= chunk
+            chunk = all_calls if idx == turns - 1 else []
             entry: dict[str, object] = {
                 "step_index": idx + 1,
                 "source": "MODEL",
                 "type": "PLANNER_RESPONSE",
                 "created_at": end_ts,
             }
-            if chunk > 0:
-                entry["tool_calls"] = [{"name": "run_command", "args": {}} for _ in range(chunk)]
+            if chunk:
+                entry["tool_calls"] = chunk
             lines.append(entry)
     elif provider == "claude":
         lines.append({"type": "user", "timestamp": start_ts, "message": {"role": "user", "content": "synthetic task"}})
+        edit_blocks: list[dict[str, object]] = [
+            {
+                "type": "tool_use",
+                "name": "Write",
+                "id": f"w{idx}",
+                "input": {"file_path": f"mod_{idx}.py", "content": synthetic_content},
+            }
+            for idx in range(file_count)
+        ]
+        extra_tools = max(0, tool_calls - len(edit_blocks))
+        extra_blocks: list[dict[str, object]] = [
+            {"type": "tool_use", "name": "Bash", "id": f"t{i}"} for i in range(extra_tools)
+        ]
+        all_blocks: list[dict[str, object]] = [*edit_blocks, *extra_blocks]
         turns = max(1, assistant_turns)
-        remaining_tools = tool_calls
         for idx in range(turns):
-            chunk = remaining_tools if idx == turns - 1 else (1 if remaining_tools > 0 else 0)
-            remaining_tools -= chunk
-            content: list[dict[str, object]] = [
-                {"type": "tool_use", "name": "Bash", "id": f"t{i}"} for i in range(chunk)
-            ]
+            content: list[dict[str, object]] = list(all_blocks) if idx == turns - 1 else []
             content.append({"type": "text", "text": "done"})
             lines.append(
                 {"type": "assistant", "timestamp": end_ts, "message": {"role": "assistant", "content": content}}
@@ -211,7 +262,21 @@ def _write_synthetic_transcript(
         lines.append(
             {"type": "event_msg", "timestamp": start_ts, "payload": {"type": "user_message", "message": "synthetic"}}
         )
-        for i in range(tool_calls):
+        for idx in range(file_count):
+            patch_lines = [f"*** Add File: mod_{idx}.py"] + [f"+line_{j} = {j}" for j in range(per_file_lines)]
+            lines.append(
+                {
+                    "type": "response_item",
+                    "timestamp": end_ts,
+                    "payload": {
+                        "type": "custom_tool_call",
+                        "name": "apply_patch",
+                        "input": "\n".join(patch_lines),
+                    },
+                }
+            )
+        extra_tools = max(0, tool_calls - file_count)
+        for i in range(extra_tools):
             lines.append(
                 {
                     "type": "response_item",
@@ -349,6 +414,8 @@ def run_offline_printer_tests(
                 duration_seconds=max(10.0, cfg.trigger.min_duration_seconds + 30.0),
                 tool_calls=max(1, cfg.trigger.min_tool_calls + 2),
                 assistant_turns=max(1, cfg.trigger.min_assistant_turns + 1),
+                edited_files=max(1, cfg.trigger.min_changed_files + 1) if cfg.trigger.min_changed_files > 0 else 0,
+                edited_lines=max(10, cfg.trigger.min_changed_lines + 10) if cfg.trigger.min_changed_lines > 0 else 0,
             )
             large_out = run_hook_pipeline(
                 isolated_cfg,
@@ -456,7 +523,7 @@ def _live_cli_command(provider: ProviderName) -> tuple[str, ...]:
         return ("agy", "-p", prompt)
     if provider == "claude":
         return ("claude", "-p", prompt)
-    return ("codex", "exec", prompt)
+    return ("codex", "exec", "--skip-git-repo-check", prompt)
 
 
 def run_live_printer_test(
@@ -482,41 +549,52 @@ def run_live_printer_test(
         )
 
     armed = arm_printer_test(cfg.state.state_dir, provider=provider, ttl_seconds=timeout_seconds + 30.0)
-    run_cwd = cwd if cwd is not None else Path.cwd()
+    # Unset CLAUDECODE so `claude -p` can run even when invoked from inside Claude Code
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+
+    tmp_ctx = tempfile.TemporaryDirectory(prefix="report-hook-live-") if cwd is None else None
+    run_cwd = Path(tmp_ctx.name) if tmp_ctx is not None else cwd
+    assert run_cwd is not None
 
     try:
-        proc = subprocess.run(
-            list(cmd),
-            cwd=run_cwd,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        clear_armed_test(cfg.state.state_dir)
-        return LivePrinterTestResult(
-            provider=provider,
-            test_id=armed.test_id,
-            passed=False,
-            cli_command=cmd,
-            cli_returncode=None,
-            receipt=None,
-            echoed_ack=False,
-            message=f"CLI timed out after {timeout_seconds:.0f}s before completing the printer test.",
-        )
-    except OSError as exc:
-        clear_armed_test(cfg.state.state_dir)
-        return LivePrinterTestResult(
-            provider=provider,
-            test_id=armed.test_id,
-            passed=False,
-            cli_command=cmd,
-            cli_returncode=None,
-            receipt=None,
-            echoed_ack=False,
-            message=f"Failed to execute {binary!r}: {exc}",
-        )
+        try:
+            proc = subprocess.run(
+                list(cmd),
+                cwd=run_cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            clear_armed_test(cfg.state.state_dir)
+            return LivePrinterTestResult(
+                provider=provider,
+                test_id=armed.test_id,
+                passed=False,
+                cli_command=cmd,
+                cli_returncode=None,
+                receipt=read_test_receipt(cfg.state.state_dir),
+                echoed_ack=False,
+                message=f"CLI timed out after {timeout_seconds:.0f}s before completing the printer test.",
+            )
+        except OSError as exc:
+            clear_armed_test(cfg.state.state_dir)
+            return LivePrinterTestResult(
+                provider=provider,
+                test_id=armed.test_id,
+                passed=False,
+                cli_command=cmd,
+                cli_returncode=None,
+                receipt=None,
+                echoed_ack=False,
+                message=f"Failed to execute {binary!r}: {exc}",
+            )
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
 
     receipt = read_test_receipt(cfg.state.state_dir)
     matched = receipt is not None and receipt.test_id == armed.test_id

@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>__PEANUTS_SITE_TITLE__</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --surface-hover: #243247;
+      --border: #263348;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-bg: rgba(56, 189, 248, 0.14);
+      --report: #38bdf8;
+      --explain: #a78bfa;
+      --architecture: #34d399;
+      --review: #fbbf24;
+      --dashboard: #fb7185;
+      --note: #94a3b8;
+      --danger: #f87171;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --radius: 10px;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --surface-hover: #eef2f7;
+      --border: #dbe3ee;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0284c7;
+      --accent-bg: rgba(2, 132, 199, 0.12);
+      --report: #0284c7;
+      --explain: #7c3aed;
+      --architecture: #059669;
+      --review: #d97706;
+      --dashboard: #e11d48;
+      --note: #475569;
+      --danger: #dc2626;
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+      font-size: 14px;
+    }
+
+    .app {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 348px;
+      min-width: 300px;
+      max-width: 440px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      transition: margin-left 0.18s ease, opacity 0.18s ease;
+    }
+
+    .app.sidebar-collapsed .sidebar {
+      margin-left: -348px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sidebar-header {
+      padding: 14px 16px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #38bdf8, #818cf8);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #0b1120;
+      font-weight: 800;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+      display: inline-block;
+    }
+
+    .status-dot.static {
+      background: #94a3b8;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+    }
+
+    .icon-btn.primary {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.4);
+      font-weight: 600;
+    }
+
+    .icon-btn.danger:hover {
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+
+    .icon-btn.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .controls {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .search-box {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+
+    .search-box:focus {
+      border-color: var(--accent);
+    }
+
+    .kind-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .pill:hover {
+      color: var(--text);
+      border-color: var(--muted);
+    }
+
+    .pill.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .filter-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .select-box {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .artifact-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 10px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .artifact-card {
+      padding: 11px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+    }
+
+    .artifact-card:hover {
+      background: var(--surface-hover);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .artifact-card.selected {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+
+    .kind-badge {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid currentColor;
+      opacity: 0.92;
+    }
+
+    .kind-report { color: var(--report); }
+    .kind-explain { color: var(--explain); }
+    .kind-architecture { color: var(--architecture); }
+    .kind-review { color: var(--review); }
+    .kind-dashboard { color: var(--dashboard); }
+    .kind-note { color: var(--note); }
+
+    .card-date {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .pin-mark {
+      color: #fbbf24;
+      font-size: 12px;
+    }
+
+    .card-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      line-height: 1.35;
+      margin-bottom: 4px;
+      word-break: break-word;
+    }
+
+    .card-summary {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: 6px;
+    }
+
+    .card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .meta-chip {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--muted);
+    }
+
+    .meta-chip.project {
+      color: var(--accent);
+      background: var(--accent-bg);
+      font-weight: 600;
+    }
+
+    /* Main Stage */
+    .main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      position: relative;
+    }
+
+    .toolbar {
+      height: 52px;
+      padding: 0 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .active-title {
+      font-weight: 700;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .viewport-group {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .viewport-group button {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: none;
+      border-right: 1px solid var(--border);
+      padding: 5px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .viewport-group button:last-child {
+      border-right: none;
+    }
+
+    .viewport-group button.active {
+      background: var(--accent-bg);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      justify-content: center;
+      align-items: stretch;
+      overflow: auto;
+      padding: 0;
+      position: relative;
+    }
+
+    .stage.framed {
+      padding: 18px;
+    }
+
+    .frame-wrap {
+      width: 100%;
+      height: 100%;
+      background: #ffffff;
+      transition: width 0.18s ease;
+      display: flex;
+    }
+
+    .stage.framed .frame-wrap {
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+    }
+
+    iframe#artifact-frame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      background: #ffffff;
+    }
+
+    /* Info Drawer */
+    .info-bar {
+      display: none;
+      padding: 10px 16px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .info-bar.open {
+      display: flex;
+    }
+
+    .info-bar code {
+      color: var(--text);
+      background: rgba(148, 163, 184, 0.15);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+    }
+
+    /* Empty state */
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+      text-align: center;
+      color: var(--muted);
+      max-width: 620px;
+      margin: 0 auto;
+    }
+
+    .empty-state h2 {
+      color: var(--text);
+      margin: 0 0 8px;
+      font-size: 20px;
+    }
+
+    .empty-state pre {
+      text-align: left;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      color: var(--text);
+      font-size: 12px;
+      overflow-x: auto;
+      max-width: 100%;
+      margin: 14px 0;
+    }
+
+    /* Drag & drop overlay */
+    .drop-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.82);
+      border: 3px dashed var(--accent);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      color: var(--text);
+      font-size: 20px;
+      font-weight: 700;
+      backdrop-filter: blur(4px);
+    }
+
+    .drop-overlay.active {
+      display: flex;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      padding: 10px 14px;
+      box-shadow: var(--shadow);
+      font-size: 13px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      z-index: 1000;
+    }
+
+    .toast.show {
+      display: flex;
+    }
+
+    @media (max-width: 820px) {
+      .sidebar {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 50;
+        box-shadow: var(--shadow);
+      }
+      .viewport-group {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon">A</span>
+          <div class="brand-text">
+            <div class="brand-title" id="site-title">__PEANUTS_SITE_TITLE__</div>
+            <div class="brand-sub">
+              <span class="status-dot static" id="mode-dot"></span>
+              <span id="mode-label">Checking...</span>
+              <span id="count-label"></span>
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button class="icon-btn primary" id="upload-btn" style="display:none;" title="HTMLファイルを追加">+ HTML</button>
+          <input type="file" id="upload-input" accept=".html,.htm" style="display:none;" />
+          <button class="icon-btn" id="theme-btn" title="テーマ切替">Theme</button>
+        </div>
+      </div>
+
+      <div class="controls">
+        <input type="search" class="search-box" id="search-input" placeholder="検索 (タイトル / タグ / プロジェクト) [/]" />
+        <div class="kind-pills" id="kind-pills">
+          <button class="pill active" data-kind="all">All</button>
+          <button class="pill" data-kind="report">Report</button>
+          <button class="pill" data-kind="explain">Explain</button>
+          <button class="pill" data-kind="architecture">Arch</button>
+          <button class="pill" data-kind="review">Review</button>
+          <button class="pill" data-kind="dashboard">Dash</button>
+          <button class="pill" data-kind="note">Note</button>
+        </div>
+        <div class="filter-row">
+          <select class="select-box" id="project-filter">
+            <option value="">全プロジェクト</option>
+          </select>
+          <select class="select-box" id="sort-select" style="max-width: 112px;">
+            <option value="updated">更新日順</option>
+            <option value="created">作成日順</option>
+            <option value="title">タイトル順</option>
+          </select>
+          <button class="icon-btn" id="pinned-filter-btn" title="ピン留めのみ">★</button>
+        </div>
+      </div>
+
+      <div class="artifact-list" id="artifact-list"></div>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button class="icon-btn" id="toggle-sidebar-btn" title="サイドバー開閉 ([)">☰</button>
+          <div class="active-title" id="active-title">Artifact を選択してください</div>
+        </div>
+        <div class="toolbar-right" id="artifact-actions" style="display:none;">
+          <div class="viewport-group" id="viewport-group">
+            <button class="active" data-width="full">Full</button>
+            <button data-width="1280px">1280</button>
+            <button data-width="820px">820</button>
+            <button data-width="390px">390</button>
+          </div>
+          <button class="icon-btn" id="info-btn" title="メタデータ詳細">Info</button>
+          <button class="icon-btn" id="reload-btn" title="再読み込み">Reload</button>
+          <button class="icon-btn" id="copy-url-btn" title="直接HTMLのURLをコピー (Scope等で開く用)">Copy URL</button>
+          <a class="icon-btn primary" id="standalone-link" target="_blank" rel="noopener" title="HTML単体を新しいタブで開く">Standalone ↗</a>
+          <button class="icon-btn" id="pin-btn" style="display:none;" title="ピン留め切替">★</button>
+          <button class="icon-btn danger" id="delete-btn" style="display:none;" title="削除">Delete</button>
+        </div>
+      </div>
+
+      <div class="info-bar" id="info-bar"></div>
+
+      <div class="stage" id="stage">
+        <div class="empty-state" id="empty-state">
+          <h2>Artifacts Hub は準備完了です</h2>
+          <p>作業報告書・図解・アーキテクチャ解説などのスタンドアロン HTML を一括管理して、ブラウザや Scope で即座に閲覧できます。</p>
+          <pre>peanuts-tool-make-artifacts add \
+  --title "認証リファクタ作業報告書" \
+  --kind report \
+  --project peanuts \
+  --file ./report.html</pre>
+          <p id="drop-hint" style="display:none;">ローカルサーバー起動中は、この画面に <code>.html</code> ファイルをドラッグ＆ドロップしても追加できます。</p>
+        </div>
+        <div class="frame-wrap" id="frame-wrap" style="display:none;">
+          <iframe id="artifact-frame" title="Artifact Preview"></iframe>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay">ここに .html ファイルをドロップして Artifact に追加</div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (() => {
+      const state = {
+        serverMode: false,
+        artifacts: [],
+        selectedId: null,
+        kind: "all",
+        project: "",
+        query: "",
+        sort: "updated",
+        pinnedOnly: false,
+        viewport: "full",
+        revision: null,
+        infoOpen: false,
+      };
+
+      const els = {
+        app: document.getElementById("app"),
+        siteTitle: document.getElementById("site-title"),
+        modeDot: document.getElementById("mode-dot"),
+        modeLabel: document.getElementById("mode-label"),
+        countLabel: document.getElementById("count-label"),
+        uploadBtn: document.getElementById("upload-btn"),
+        uploadInput: document.getElementById("upload-input"),
+        themeBtn: document.getElementById("theme-btn"),
+        searchInput: document.getElementById("search-input"),
+        kindPills: document.getElementById("kind-pills"),
+        projectFilter: document.getElementById("project-filter"),
+        sortSelect: document.getElementById("sort-select"),
+        pinnedFilterBtn: document.getElementById("pinned-filter-btn"),
+        list: document.getElementById("artifact-list"),
+        toggleSidebarBtn: document.getElementById("toggle-sidebar-btn"),
+        activeTitle: document.getElementById("active-title"),
+        actions: document.getElementById("artifact-actions"),
+        viewportGroup: document.getElementById("viewport-group"),
+        infoBtn: document.getElementById("info-btn"),
+        infoBar: document.getElementById("info-bar"),
+        reloadBtn: document.getElementById("reload-btn"),
+        copyUrlBtn: document.getElementById("copy-url-btn"),
+        standaloneLink: document.getElementById("standalone-link"),
+        pinBtn: document.getElementById("pin-btn"),
+        deleteBtn: document.getElementById("delete-btn"),
+        stage: document.getElementById("stage"),
+        emptyState: document.getElementById("empty-state"),
+        dropHint: document.getElementById("drop-hint"),
+        frameWrap: document.getElementById("frame-wrap"),
+        frame: document.getElementById("artifact-frame"),
+        dropOverlay: document.getElementById("drop-overlay"),
+        toast: document.getElementById("toast"),
+      };
+
+      let toastTimer = null;
+      function showToast(message) {
+        els.toast.textContent = message;
+        els.toast.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
+      }
+
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function formatBytes(bytes) {
+        if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+      }
+
+      function formatDate(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return iso;
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function parseHashId() {
+        const m = window.location.hash.match(/artifact=([a-z0-9_-]+)/i);
+        return m ? m[1] : null;
+      }
+
+      function setHashId(id) {
+        const target = id ? `#artifact=${encodeURIComponent(id)}` : "";
+        if (window.location.hash !== target) {
+          history.replaceState(null, "", target || window.location.pathname + window.location.search);
+        }
+      }
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        localStorage.setItem("peanuts-artifacts-theme", theme);
+      }
+
+      const savedTheme = localStorage.getItem("peanuts-artifacts-theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        applyTheme(savedTheme);
+      }
+
+      els.themeBtn.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+        applyTheme(cur);
+      });
+
+      els.toggleSidebarBtn.addEventListener("click", () => {
+        els.app.classList.toggle("sidebar-collapsed");
+      });
+
+      function populateProjects() {
+        const current = state.project;
+        const projects = Array.from(
+          new Set(state.artifacts.map((a) => a.project).filter((p) => p && p.trim()))
+        ).sort();
+        els.projectFilter.innerHTML = '<option value="">全プロジェクト</option>';
+        for (const p of projects) {
+          const opt = document.createElement("option");
+          opt.value = p;
+          opt.textContent = p;
+          if (p === current) opt.selected = true;
+          els.projectFilter.appendChild(opt);
+        }
+      }
+
+      function filteredArtifacts() {
+        const q = state.query.trim().toLowerCase();
+        const items = state.artifacts.filter((a) => {
+          if (state.kind !== "all" && a.kind !== state.kind) return false;
+          if (state.project && a.project !== state.project) return false;
+          if (state.pinnedOnly && !a.pinned) return false;
+          if (q) {
+            const hay = [a.id, a.title, a.summary, a.project, ...(a.tags || [])].join(" ").toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        items.sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          if (state.sort === "title") return a.title.localeCompare(b.title);
+          if (state.sort === "created") return (b.created_at || "").localeCompare(a.created_at || "");
+          return (b.updated_at || "").localeCompare(a.updated_at || "");
+        });
+        return items;
+      }
+
+      function renderList() {
+        const items = filteredArtifacts();
+        els.countLabel.textContent = `· ${state.artifacts.length} items`;
+
+        if (!items.length) {
+          els.list.innerHTML = `<div style="padding:20px 12px;color:var(--muted);text-align:center;font-size:12.5px;">該当する Artifact はありません</div>`;
+          return;
+        }
+
+        els.list.innerHTML = items.map((a) => {
+          const selected = a.id === state.selectedId ? "selected" : "";
+          const pin = a.pinned ? '<span class="pin-mark">★</span>' : "";
+          const projChip = a.project ? `<span class="meta-chip project">${escapeHtml(a.project)}</span>` : "";
+          const tagChips = (a.tags || []).slice(0, 4).map((t) => `<span class="meta-chip">#${escapeHtml(t)}</span>`).join("");
+          const summary = a.summary ? `<div class="card-summary">${escapeHtml(a.summary)}</div>` : "";
+          return `
+            <div class="artifact-card ${selected}" data-id="${escapeHtml(a.id)}">
+              <div class="card-top">
+                <span class="kind-badge kind-${escapeHtml(a.kind)}">${escapeHtml(a.kind)}</span>
+                <span class="card-date">${pin}${escapeHtml(formatDate(a.updated_at))}</span>
+              </div>
+              <div class="card-title">${escapeHtml(a.title)}</div>
+              ${summary}
+              <div class="card-meta">
+                ${projChip}
+                ${tagChips}
+                <span class="meta-chip">${formatBytes(a.size_bytes)}</span>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        els.list.querySelectorAll(".artifact-card").forEach((card) => {
+          card.addEventListener("click", () => {
+            selectArtifact(card.getAttribute("data-id"), { forceReload: false });
+          });
+        });
+      }
+
+      function buildDirectUrl(artifact) {
+        return new URL(`./${artifact.file}`, window.location.href).href;
+      }
+
+      function renderInfoBar(artifact) {
+        if (!artifact) {
+          els.infoBar.innerHTML = "";
+          els.infoBar.classList.remove("open");
+          return;
+        }
+        const tags = (artifact.tags || []).length ? artifact.tags.map((t) => `#${t}`).join(", ") : "-";
+        els.infoBar.innerHTML = `
+          <span>ID: <code>${escapeHtml(artifact.id)}</code></span>
+          <span>File: <code>${escapeHtml(artifact.file)}</code></span>
+          <span>Project: <code>${escapeHtml(artifact.project || "-")}</code></span>
+          <span>Tags: <code>${escapeHtml(tags)}</code></span>
+          <span>Size: <code>${formatBytes(artifact.size_bytes)}</code></span>
+          <span>Updated: <code>${escapeHtml(formatDate(artifact.updated_at))}</code></span>
+        `;
+        els.infoBar.classList.toggle("open", state.infoOpen);
+      }
+
+      function selectArtifact(id, { forceReload = false } = {}) {
+        const artifact = state.artifacts.find((a) => a.id === id) || null;
+        state.selectedId = artifact ? artifact.id : null;
+        setHashId(state.selectedId);
+        renderList();
+
+        if (!artifact) {
+          els.activeTitle.textContent = "Artifact を選択してください";
+          els.actions.style.display = "none";
+          els.emptyState.style.display = "flex";
+          els.frameWrap.style.display = "none";
+          els.frame.src = "about:blank";
+          renderInfoBar(null);
+          return;
+        }
+
+        els.activeTitle.textContent = artifact.title;
+        els.actions.style.display = "flex";
+        els.emptyState.style.display = "none";
+        els.frameWrap.style.display = "flex";
+
+        const directUrl = buildDirectUrl(artifact);
+        els.standaloneLink.href = directUrl;
+        els.pinBtn.classList.toggle("active", Boolean(artifact.pinned));
+        els.pinBtn.textContent = artifact.pinned ? "★ Pinned" : "☆ Pin";
+        renderInfoBar(artifact);
+
+        const cacheKey = encodeURIComponent(artifact.updated_at || String(Date.now()));
+        const targetSrc = `./${artifact.file}?v=${cacheKey}${forceReload ? `&r=${Date.now()}` : ""}`;
+        if (forceReload || els.frame.getAttribute("data-loaded-src") !== `./${artifact.file}?v=${cacheKey}`) {
+          els.frame.setAttribute("data-loaded-src", `./${artifact.file}?v=${cacheKey}`);
+          els.frame.src = targetSrc;
+        }
+      }
+
+      function applyViewport(width) {
+        state.viewport = width;
+        els.viewportGroup.querySelectorAll("button").forEach((b) => {
+          b.classList.toggle("active", b.getAttribute("data-width") === width);
+        });
+        if (width === "full") {
+          els.stage.classList.remove("framed");
+          els.frameWrap.style.width = "100%";
+        } else {
+          els.stage.classList.add("framed");
+          els.frameWrap.style.width = width;
+        }
+      }
+
+      els.viewportGroup.querySelectorAll("button").forEach((btn) => {
+        btn.addEventListener("click", () => applyViewport(btn.getAttribute("data-width")));
+      });
+
+      els.infoBtn.addEventListener("click", () => {
+        state.infoOpen = !state.infoOpen;
+        els.infoBtn.classList.toggle("active", state.infoOpen);
+        const cur = state.artifacts.find((a) => a.id === state.selectedId);
+        renderInfoBar(cur);
+      });
+
+      els.reloadBtn.addEventListener("click", () => {
+        if (state.selectedId) selectArtifact(state.selectedId, { forceReload: true });
+      });
+
+      els.copyUrlBtn.addEventListener("click", async () => {
+        const cur = state.artifacts.find((a) => a.id === state.selectedId);
+        if (!cur) return;
+        const url = buildDirectUrl(cur);
+        try {
+          await navigator.clipboard.writeText(url);
+          showToast(`URLをコピーしました: ${url}`);
+        } catch {
+          showToast(url);
+        }
+      });
+
+      els.pinBtn.addEventListener("click", async () => {
+        if (!state.serverMode || !state.selectedId) return;
+        const cur = state.artifacts.find((a) => a.id === state.selectedId);
+        if (!cur) return;
+        const res = await fetch(`./api/artifacts/${encodeURIComponent(cur.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pinned: !cur.pinned }),
+        });
+        if (res.ok) {
+          await loadManifest({ preserveSelection: true });
+          showToast(cur.pinned ? "ピン留めを解除しました" : "ピン留めしました");
+        }
+      });
+
+      els.deleteBtn.addEventListener("click", async () => {
+        if (!state.serverMode || !state.selectedId) return;
+        const cur = state.artifacts.find((a) => a.id === state.selectedId);
+        if (!cur) return;
+        if (!confirm(`「${cur.title}」(${cur.id}) を削除しますか？`)) return;
+        const res = await fetch(`./api/artifacts/${encodeURIComponent(cur.id)}`, { method: "DELETE" });
+        if (res.ok) {
+          state.selectedId = null;
+          await loadManifest({ preserveSelection: false });
+          showToast("Artifact を削除しました");
+        }
+      });
+
+      els.searchInput.addEventListener("input", (e) => {
+        state.query = e.target.value;
+        renderList();
+      });
+
+      els.kindPills.querySelectorAll(".pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          state.kind = pill.getAttribute("data-kind");
+          els.kindPills.querySelectorAll(".pill").forEach((p) => p.classList.toggle("active", p === pill));
+          renderList();
+        });
+      });
+
+      els.projectFilter.addEventListener("change", (e) => {
+        state.project = e.target.value;
+        renderList();
+      });
+
+      els.sortSelect.addEventListener("change", (e) => {
+        state.sort = e.target.value;
+        renderList();
+      });
+
+      els.pinnedFilterBtn.addEventListener("click", () => {
+        state.pinnedOnly = !state.pinnedOnly;
+        els.pinnedFilterBtn.classList.toggle("active", state.pinnedOnly);
+        renderList();
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+        if (e.key === "/") {
+          e.preventDefault();
+          els.searchInput.focus();
+        } else if (e.key === "[") {
+          els.app.classList.toggle("sidebar-collapsed");
+        }
+      });
+
+      window.addEventListener("hashchange", () => {
+        const hashId = parseHashId();
+        if (hashId && hashId !== state.selectedId) {
+          selectArtifact(hashId);
+        }
+      });
+
+      async function uploadHtmlFile(file) {
+        if (!state.serverMode) return;
+        const html = await file.text();
+        const defaultTitle = file.name.replace(/\.html?$/i, "");
+        const res = await fetch("./api/artifacts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ html, title: defaultTitle, kind: "note" }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(`追加に失敗しました: ${err.error || res.status}`);
+          return;
+        }
+        const data = await res.json();
+        await loadManifest({ selectId: data.artifact.id });
+        showToast(`追加しました: ${data.artifact.title}`);
+      }
+
+      els.uploadBtn.addEventListener("click", () => els.uploadInput.click());
+      els.uploadInput.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) await uploadHtmlFile(file);
+        els.uploadInput.value = "";
+      });
+
+      let dragDepth = 0;
+      window.addEventListener("dragenter", (e) => {
+        if (!state.serverMode) return;
+        e.preventDefault();
+        dragDepth += 1;
+        els.dropOverlay.classList.add("active");
+      });
+      window.addEventListener("dragover", (e) => {
+        if (!state.serverMode) return;
+        e.preventDefault();
+      });
+      window.addEventListener("dragleave", () => {
+        if (!state.serverMode) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) els.dropOverlay.classList.remove("active");
+      });
+      window.addEventListener("drop", async (e) => {
+        if (!state.serverMode) return;
+        e.preventDefault();
+        dragDepth = 0;
+        els.dropOverlay.classList.remove("active");
+        const files = Array.from(e.dataTransfer?.files || []).filter((f) => /\.html?$/i.test(f.name));
+        for (const f of files) {
+          await uploadHtmlFile(f);
+        }
+      });
+
+      async function detectServerMode() {
+        try {
+          const res = await fetch("./api/health", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.mode === "server") {
+              state.serverMode = true;
+              els.modeDot.classList.remove("static");
+              els.modeLabel.textContent = "Live Server";
+              els.uploadBtn.style.display = "inline-flex";
+              els.pinBtn.style.display = "inline-flex";
+              els.deleteBtn.style.display = "inline-flex";
+              els.dropHint.style.display = "block";
+              return;
+            }
+          }
+        } catch {
+          // Static hosting mode (S3 / CloudFront / nginx)
+        }
+        state.serverMode = false;
+        els.modeDot.classList.add("static");
+        els.modeLabel.textContent = "Static Mode";
+      }
+
+      async function loadManifest({ preserveSelection = true, selectId = null, autoSelectNewest = false } = {}) {
+        const res = await fetch(`./manifest.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const manifest = await res.json();
+        if (manifest.site_title) {
+          els.siteTitle.textContent = manifest.site_title;
+          document.title = manifest.site_title;
+        }
+        const prevIds = new Set(state.artifacts.map((a) => a.id));
+        state.artifacts = Array.isArray(manifest.artifacts) ? manifest.artifacts : [];
+        populateProjects();
+
+        let targetId = selectId;
+        if (!targetId && autoSelectNewest) {
+          const added = state.artifacts.find((a) => !prevIds.has(a.id));
+          if (added) {
+            targetId = added.id;
+            showToast(`新しい Artifact を検出: ${added.title}`);
+          }
+        }
+        if (!targetId && preserveSelection && state.selectedId && state.artifacts.some((a) => a.id === state.selectedId)) {
+          targetId = state.selectedId;
+        }
+        if (!targetId) {
+          const hashId = parseHashId();
+          if (hashId && state.artifacts.some((a) => a.id === hashId)) {
+            targetId = hashId;
+          } else if (state.artifacts.length > 0) {
+            targetId = state.artifacts[0].id;
+          }
+        }
+        selectArtifact(targetId, { forceReload: false });
+      }
+
+      async function pollRevision() {
+        if (!state.serverMode || document.visibilityState !== "visible") return;
+        try {
+          const res = await fetch("./api/version", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (state.revision !== null && data.revision !== state.revision) {
+            state.revision = data.revision;
+            await loadManifest({ preserveSelection: true, autoSelectNewest: true });
+          } else {
+            state.revision = data.revision;
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      }
+
+      async function init() {
+        await detectServerMode();
+        await loadManifest({ preserveSelection: false });
+        if (state.serverMode) {
+          await pollRevision();
+          setInterval(pollRevision, 2000);
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

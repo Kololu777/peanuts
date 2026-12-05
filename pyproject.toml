@@ -24,7 +24,11 @@ peanuts = "peanuts1.cli:main"
 peanuts1 = "peanuts1.cli:main"
 peanuts2 = "peanuts2.cli:main"
 peanuts-bot-cron = "bots.cron.cli:main"
+peanuts-bot-github-pr = "bots.github_pr.cli:main"
 peanuts-tool-report-hook = "tools.report_hook.cli:main"
+peanuts-tool-dead-code = "tools.dead_code.cli:main"
+peanuts-tool-make-artifacts = "tools.make_artifacts.cli:main"
+peanuts-tool-report-skill = "tools.report_skill.cli:main"
 
 [dependency-groups]
 dev = [
@@ -40,7 +44,7 @@ dev = [
 artifacts = ["src/peanuts1/_web/**", "src/peanuts2/_web/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/tools"]
+packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/tools", "src/skills"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

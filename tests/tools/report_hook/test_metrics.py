@@ -7,7 +7,14 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tools.report_hook.metrics import collect_git_metrics, matches_exclude_patterns, parse_transcript_metrics
+from tools.report_hook.metrics import (
+    collect_git_metrics,
+    collect_git_snapshot,
+    compute_git_delta,
+    matches_exclude_patterns,
+    parse_transcript_metrics,
+    parse_transcript_turn_edits,
+)
 
 
 def _write_jsonl(path: Path, entries: list[dict[str, object]]) -> None:
@@ -197,3 +204,126 @@ def test_git_metrics_respect_gitignore_for_tracked_and_untracked(tmp_path: Path)
     assert ok2 is True
     assert files_all == 3
     assert lines_all == 10
+
+
+def test_parse_transcript_turn_edits_across_agy_claude_codex(tmp_path: Path) -> None:
+    # 1. AGY JSON-encoded args (only latest turn counted, lockfiles excluded)
+    agy_path = tmp_path / "agy_edits.jsonl"
+    _write_jsonl(
+        agy_path,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-04T11:00:00Z"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "write_file", "args": {"Path": json.dumps("old.py"), "Content": json.dumps("a\nb\nc\n")}}
+                ],
+            },
+            # Latest turn starts here
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-04T12:00:00Z"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "Path": json.dumps(str(tmp_path / "src/app.py")),
+                            "Target": json.dumps("x = 1\ny = 2\n"),
+                            "Replacement": json.dumps("x = 1\ny = 20\nz = 30\n"),
+                        },
+                    },
+                    {
+                        "name": "write_file",
+                        "args": {
+                            "Path": json.dumps(str(tmp_path / "uv.lock")),
+                            "Content": json.dumps("ignored\n" * 50),
+                        },
+                    },
+                ],
+            },
+        ],
+    )
+    f_agy, l_agy, sh_agy = parse_transcript_turn_edits(agy_path, cwd=tmp_path, exclude_paths=("*.lock",))
+    assert f_agy == 1
+    assert l_agy == 3  # 1 deleted ('y = 2') + 2 inserted ('y = 20', 'z = 30')
+    assert sh_agy is False
+
+    # 2. Claude Code Write + Edit
+    claude_path = tmp_path / "claude_edits.jsonl"
+    _write_jsonl(
+        claude_path,
+        [
+            {"type": "user", "timestamp": "2026-12-04T12:00:00Z", "message": {"role": "user", "content": "edit"}},
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-04T12:01:00Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "name": "Write",
+                            "input": {"file_path": "a.py", "content": "1\n2\n3\n4\n"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "name": "Edit",
+                            "input": {"file_path": "b.py", "old_string": "old\n", "new_string": "new1\nnew2\n"},
+                        },
+                    ],
+                },
+            },
+        ],
+    )
+    f_cl, l_cl, sh_cl = parse_transcript_turn_edits(claude_path)
+    assert f_cl == 2
+    assert l_cl == 7
+    assert sh_cl is False
+
+    # 3. Codex CLI apply_patch
+    codex_path = tmp_path / "codex_edits.jsonl"
+    _write_jsonl(
+        codex_path,
+        [
+            {"type": "event_msg", "timestamp": "2026-12-04T12:00:00Z", "payload": {"type": "user_message"}},
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-04T12:01:00Z",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "name": "apply_patch",
+                    "input": "*** Update File: c.py\n@@\n-old\n+new\n+more\n*** Add File: d.py\n+hello\n",
+                },
+            },
+        ],
+    )
+    f_cx, l_cx, sh_cx = parse_transcript_turn_edits(codex_path)
+    assert f_cx == 2
+    assert l_cx == 4
+    assert sh_cx is False
+
+
+def test_git_delta_only_counts_new_changes_not_old_uncommitted_files(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "seed.py").write_text("a = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "seed.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True)
+
+    # Pre-existing dirty files from an earlier turn
+    for i in range(5):
+        (tmp_path / f"old_{i}.py").write_text("x\n" * 50, encoding="utf-8")
+
+    snap1, ok1 = collect_git_snapshot(tmp_path)
+    assert ok1 is True
+    assert len(snap1) == 5
+
+    # Next turn makes NO edits -> delta is 0!
+    snap2, _ = collect_git_snapshot(tmp_path)
+    assert compute_git_delta(snap2, snap1) == (0, 0)
+
+    # Next turn adds 1 new file (10 lines) -> delta is (1, 10), NOT (6, 260)!
+    (tmp_path / "new_turn.py").write_text("line\n" * 10, encoding="utf-8")
+    snap3, _ = collect_git_snapshot(tmp_path)
+    assert compute_git_delta(snap3, snap2) == (1, 10)

@@ -14,6 +14,8 @@ ArmedProvider = Literal["any", "agy", "claude", "codex"]
 ARMED_FILENAME = "test-armed.json"
 RECEIPT_FILENAME = "test-receipt.json"
 COOLDOWNS_FILENAME = "cooldowns.json"
+FIRED_TURNS_FILENAME = "fired-turns.json"
+GIT_BASELINES_FILENAME = "git-baselines.json"
 DECISIONS_FILENAME = "decisions.jsonl"
 
 
@@ -206,6 +208,85 @@ def read_test_receipt(state_dir: Path) -> TestReceipt | None:
         cwd=cwd,
         conversation_id=conversation_id,
     )
+
+
+def read_git_baseline(state_dir: Path, baseline_key: str) -> dict[str, dict[str, object]] | None:
+    """Load the previously saved per-file git snapshot for `baseline_key`, if any."""
+    if not baseline_key:
+        return None
+    data = _read_json_dict(state_dir / GIT_BASELINES_FILENAME)
+    if data is None:
+        return None
+    entry = data.get(baseline_key)
+    if not isinstance(entry, dict):
+        return None
+    raw_files = entry.get("files")
+    if not isinstance(raw_files, dict):
+        return None
+    out: dict[str, dict[str, object]] = {}
+    for rel, stat in raw_files.items():
+        if isinstance(rel, str) and isinstance(stat, dict):
+            out[rel] = {str(k): v for k, v in stat.items()}
+    return out
+
+
+def write_git_baseline(
+    state_dir: Path,
+    baseline_key: str,
+    snapshot: dict[str, dict[str, object]],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Persist the latest per-file git snapshot for `baseline_key` (retaining recent entries)."""
+    if not baseline_key:
+        return
+    path = state_dir / GIT_BASELINES_FILENAME
+    existing = _read_json_dict(path) or {}
+    ref = (now.astimezone(UTC) if now is not None else datetime.now(UTC)).timestamp()
+    cleaned: dict[str, object] = {}
+    for k, v in existing.items():
+        if isinstance(v, dict):
+            ts = v.get("updated_at")
+            if isinstance(ts, (int, float)) and (ref - float(ts)) < 86400.0 * 7:
+                cleaned[k] = v
+    cleaned[baseline_key] = {"updated_at": ref, "files": snapshot}
+    # Cap stored baselines to 40 entries
+    if len(cleaned) > 40:
+        ordered = sorted(
+            cleaned.items(),
+            key=lambda kv: float(kv[1].get("updated_at", 0.0)) if isinstance(kv[1], dict) else 0.0,
+        )
+        cleaned = dict(ordered[-40:])
+    _atomic_write_json(path, cleaned)
+
+
+def has_fired_for_turn(state_dir: Path, turn_key: str) -> bool:
+    """Return True if the hook already fired once for this exact user turn."""
+    if not turn_key:
+        return False
+    data = _read_json_dict(state_dir / FIRED_TURNS_FILENAME)
+    if data is None:
+        return False
+    return turn_key in data
+
+
+def record_fired_turn(
+    state_dir: Path,
+    turn_key: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Record that the hook has fired once for `turn_key` so subsequent Stops in the same turn pass."""
+    if not turn_key:
+        return
+    path = state_dir / FIRED_TURNS_FILENAME
+    existing = _read_json_dict(path) or {}
+    ref = (now.astimezone(UTC) if now is not None else datetime.now(UTC)).timestamp()
+    cleaned: dict[str, object] = {
+        k: v for k, v in existing.items() if isinstance(v, (int, float)) and (ref - float(v)) < 86400.0
+    }
+    cleaned[turn_key] = ref
+    _atomic_write_json(path, cleaned)
 
 
 def is_in_cooldown(

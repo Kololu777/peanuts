@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import re
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 _MAX_UNTRACKED_BYTES = 512 * 1024  # 512 KiB safety cap when counting untracked lines
 
@@ -23,6 +26,7 @@ class TurnMetrics:
     changed_lines: int = 0
     transcript_found: bool = False
     git_available: bool = False
+    turn_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -201,6 +205,308 @@ def _is_assistant_turn(entry: dict[str, object]) -> bool:
     if entry.get("role") == "assistant":
         return True
     return False
+
+
+def _unwrap_arg(raw: object) -> object:
+    """Unwrap JSON-encoded strings emitted inside AGY transcript tool_calls args."""
+    if not isinstance(raw, str):
+        return raw
+    stripped = raw.strip()
+    if len(stripped) >= 2 and (
+        (stripped[0] == '"' and stripped[-1] == '"')
+        or (stripped[0] == "{" and stripped[-1] == "}")
+        or (stripped[0] == "[" and stripped[-1] == "]")
+    ):
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            return raw
+    return raw
+
+
+def _diff_line_count(old_text: str, new_text: str) -> int:
+    old_lines = old_text.splitlines()
+    new_lines = new_text.splitlines()
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
+    total = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "replace":
+            total += (i2 - i1) + (j2 - j1)
+        elif tag == "delete":
+            total += i2 - i1
+        elif tag == "insert":
+            total += j2 - j1
+    return total
+
+
+def _normalize_rel_path(raw_path: str, cwd: Path | None) -> str:
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned:
+        return ""
+    if cwd is not None:
+        try:
+            p = Path(cleaned)
+            if p.is_absolute():
+                rel = p.resolve().relative_to(cwd.resolve()).as_posix()
+                return rel
+        except (OSError, ValueError):
+            pass
+    return cleaned.lstrip("./")
+
+
+def _record_tool_edit(
+    tool_name: str,
+    args_obj: object,
+    *,
+    cwd: Path | None,
+    exclude_paths: tuple[str, ...],
+    edited_files: set[str],
+) -> int:
+    """Extract edited file path(s) and changed line count from one tool call."""
+    args = _unwrap_arg(args_obj)
+    name_lower = tool_name.lower()
+
+    # Codex apply_patch (raw patch string or dict containing input/patch)
+    if name_lower == "apply_patch":
+        patch_text = ""
+        if isinstance(args, str):
+            patch_text = args
+        elif isinstance(args, dict):
+            for key in ("input", "patch", "text", "raw"):
+                val = _unwrap_arg(args.get(key))
+                if isinstance(val, str) and val.strip():
+                    patch_text = val
+                    break
+        if not patch_text:
+            return 0
+        lines_changed = 0
+        current_excluded = False
+        for line in patch_text.splitlines():
+            for prefix in ("*** Update File: ", "*** Add File: ", "*** Delete File: "):
+                if line.startswith(prefix):
+                    rel = _normalize_rel_path(line[len(prefix) :], cwd)
+                    current_excluded = bool(rel and matches_exclude_patterns(rel, exclude_paths))
+                    if rel and not current_excluded:
+                        edited_files.add(rel)
+                    break
+            else:
+                if current_excluded:
+                    continue
+                if (line.startswith("+") and not line.startswith("+++")) or (
+                    line.startswith("-") and not line.startswith("---")
+                ):
+                    lines_changed += 1
+        return lines_changed
+
+    if not isinstance(args, dict):
+        return 0
+
+    def _get_str(*keys: str) -> str:
+        for k in keys:
+            if k in args:
+                val = _unwrap_arg(args[k])
+                if isinstance(val, str):
+                    return val
+        return ""
+
+    # Full file write (AGY write_file, Claude Write)
+    if name_lower in ("write_file", "write", "write_to_file"):
+        raw_p = _get_str("Path", "file_path", "TargetFile", "path")
+        rel = _normalize_rel_path(raw_p, cwd)
+        if not rel or matches_exclude_patterns(rel, exclude_paths):
+            return 0
+        edited_files.add(rel)
+        content = _get_str("Content", "content", "CodeContent")
+        return len(content.splitlines())
+
+    # Single replacement edit (AGY edit_file / replace_file_content, Claude Edit)
+    if name_lower in ("edit_file", "edit", "replace_file_content"):
+        raw_p = _get_str("Path", "file_path", "TargetFile", "path")
+        rel = _normalize_rel_path(raw_p, cwd)
+        if not rel or matches_exclude_patterns(rel, exclude_paths):
+            return 0
+        edited_files.add(rel)
+        old_s = _get_str("Target", "old_string", "TargetContent")
+        new_s = _get_str("Replacement", "new_string", "ReplacementContent")
+        return max(1, _diff_line_count(old_s, new_s))
+
+    # Multi-edit (Claude MultiEdit, AGY multi_replace_file_content)
+    if name_lower in ("multiedit", "multi_replace_file_content"):
+        raw_p = _get_str("file_path", "TargetFile", "Path", "path")
+        rel = _normalize_rel_path(raw_p, cwd)
+        if not rel or matches_exclude_patterns(rel, exclude_paths):
+            return 0
+        edited_files.add(rel)
+        chunks = _unwrap_arg(args.get("edits") or args.get("ReplacementChunks"))
+        if not isinstance(chunks, list):
+            return 1
+        total = 0
+        for chunk in chunks:
+            if not isinstance(chunk, dict):
+                continue
+            old_s = str(_unwrap_arg(chunk.get("old_string") or chunk.get("TargetContent") or ""))
+            new_s = str(_unwrap_arg(chunk.get("new_string") or chunk.get("ReplacementContent") or ""))
+            total += max(1, _diff_line_count(old_s, new_s))
+        return max(1, total)
+
+    # Claude NotebookEdit
+    if name_lower == "notebookedit":
+        raw_p = _get_str("notebook_path", "file_path", "path")
+        rel = _normalize_rel_path(raw_p, cwd)
+        if not rel or matches_exclude_patterns(rel, exclude_paths):
+            return 0
+        edited_files.add(rel)
+        new_s = _get_str("new_source")
+        return max(1, len(new_s.splitlines()))
+
+    return 0
+
+
+_SHELL_TOOL_NAMES = frozenset(
+    {
+        "run_command",
+        "bash",
+        "shell",
+        "shell_command",
+        "local_shell_call",
+        "exec_command",
+        "execute_command",
+        "terminal",
+        "run_shell_command",
+    }
+)
+
+
+def parse_transcript_turn_edits(
+    transcript_path: Path | None,
+    *,
+    cwd: Path | None = None,
+    exclude_paths: tuple[str, ...] = (),
+) -> tuple[int, int, bool]:
+    """Return `(changed_files, changed_lines, used_shell_tool)` for the latest human user turn."""
+    if transcript_path is None or not transcript_path.is_file():
+        return 0, 0, False
+
+    entries: list[dict[str, object]] = []
+    try:
+        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict):
+                    entries.append(parsed)
+    except OSError:
+        return 0, 0, False
+
+    if not entries:
+        return 0, 0, False
+
+    last_user_idx = 0
+    for idx, entry in enumerate(entries):
+        if _is_user_turn_start(entry):
+            last_user_idx = idx
+
+    edited_files: set[str] = set()
+    changed_lines = 0
+    used_shell_tool = False
+
+    for entry in entries[last_user_idx:]:
+        # AGY: tool_calls: [{name, args}]
+        raw_tcs = entry.get("tool_calls")
+        if isinstance(raw_tcs, list):
+            for tc in raw_tcs:
+                if isinstance(tc, dict) and isinstance(tc.get("name"), str):
+                    tname = tc["name"]
+                    if tname.lower() in _SHELL_TOOL_NAMES:
+                        used_shell_tool = True
+                    changed_lines += _record_tool_edit(
+                        tname,
+                        tc.get("args"),
+                        cwd=cwd,
+                        exclude_paths=exclude_paths,
+                        edited_files=edited_files,
+                    )
+
+        # Claude Code: message.content / content blocks with type == "tool_use"
+        for container in (entry.get("message"), entry):
+            if not isinstance(container, dict):
+                continue
+            content = container.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if (
+                        isinstance(block, dict)
+                        and block.get("type") == "tool_use"
+                        and isinstance(block.get("name"), str)
+                    ):
+                        tname = block["name"]
+                        if tname.lower() in _SHELL_TOOL_NAMES:
+                            used_shell_tool = True
+                        changed_lines += _record_tool_edit(
+                            tname,
+                            block.get("input"),
+                            cwd=cwd,
+                            exclude_paths=exclude_paths,
+                            edited_files=edited_files,
+                        )
+
+        # Codex CLI: response_item with function_call / custom_tool_call / local_shell_call
+        if entry.get("type") == "response_item":
+            payload = entry.get("payload")
+            if isinstance(payload, dict):
+                ptype = payload.get("type")
+                if ptype == "local_shell_call":
+                    used_shell_tool = True
+                elif ptype in ("function_call", "custom_tool_call"):
+                    tname = payload.get("name")
+                    if isinstance(tname, str):
+                        if tname.lower() in _SHELL_TOOL_NAMES:
+                            used_shell_tool = True
+                        raw_arg = payload.get("input") if "input" in payload else payload.get("arguments")
+                        changed_lines += _record_tool_edit(
+                            tname,
+                            raw_arg,
+                            cwd=cwd,
+                            exclude_paths=exclude_paths,
+                            edited_files=edited_files,
+                        )
+
+    return len(edited_files), changed_lines, used_shell_tool
+
+
+def extract_turn_fingerprint(transcript_path: Path | None) -> str:
+    """Return a stable identifier for the latest human user turn in `transcript_path`."""
+    if transcript_path is None or not transcript_path.is_file():
+        return ""
+    last_user_idx = -1
+    last_user_ts = ""
+    try:
+        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
+            idx = 0
+            for line in fh:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict):
+                    if _is_user_turn_start(parsed):
+                        last_user_idx = idx
+                        ts = _extract_timestamp(parsed)
+                        last_user_ts = ts.isoformat() if ts is not None else ""
+                    idx += 1
+    except OSError:
+        return ""
+    if last_user_idx < 0:
+        return ""
+    return f"u{last_user_idx}:{last_user_ts}"
 
 
 def parse_transcript_metrics(
@@ -406,8 +712,22 @@ def _count_text_file_lines(path: Path) -> int:
         return 0
 
 
-def _parse_numstat_lines(stdout: str, exclude_paths: tuple[str, ...], ignored_paths: set[str]) -> int:
-    total = 0
+def _file_content_sha1(path: Path) -> str:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return "missing"
+        size = path.stat().st_size
+        if size > _MAX_UNTRACKED_BYTES:
+            return f"large:{size}"
+        return hashlib.sha1(path.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "unreadable"
+
+
+def _parse_numstat_map(
+    stdout: str, exclude_paths: tuple[str, ...], ignored_paths: set[str]
+) -> dict[str, tuple[int, int]]:
+    stats: dict[str, tuple[int, int]] = {}
     for line in stdout.splitlines():
         parts = line.split("\t", 2)
         if len(parts) != 3:
@@ -416,28 +736,28 @@ def _parse_numstat_lines(stdout: str, exclude_paths: tuple[str, ...], ignored_pa
         normalized = rel_path.replace("\\", "/").lstrip("./")
         if normalized in ignored_paths or _is_excluded(normalized, exclude_paths):
             continue
-        if added_raw.isdigit():
-            total += int(added_raw)
-        if deleted_raw.isdigit():
-            total += int(deleted_raw)
-    return total
+        added = int(added_raw) if added_raw.isdigit() else 0
+        deleted = int(deleted_raw) if deleted_raw.isdigit() else 0
+        prev_a, prev_d = stats.get(normalized, (0, 0))
+        stats[normalized] = (prev_a + added, prev_d + deleted)
+    return stats
 
 
-def collect_git_metrics(
+def collect_git_snapshot(
     cwd: Path | None,
     *,
     exclude_paths: tuple[str, ...] = (),
     respect_gitignore: bool = True,
     include_untracked: bool = True,
     timeout: float = 3.0,
-) -> tuple[int, int, bool]:
-    """Return `(changed_files, changed_lines, git_available)` for the git repository at `cwd`."""
+) -> tuple[dict[str, dict[str, object]], bool]:
+    """Capture a per-file dirty snapshot `{rel_path: {added, deleted, sha1}}` for `cwd`."""
     if cwd is None or not cwd.is_dir():
-        return 0, 0, False
+        return {}, False
 
     inside = _run_git(["rev-parse", "--is-inside-work-tree"], cwd, timeout)
     if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
-        return 0, 0, False
+        return {}, False
 
     top_proc = _run_git(["rev-parse", "--show-toplevel"], cwd, timeout)
     repo_root = (
@@ -449,7 +769,7 @@ def collect_git_metrics(
         status_args.append("--ignored=matching")
     status_proc = _run_git(status_args, repo_root, timeout)
     if status_proc is None or status_proc.returncode != 0:
-        return 0, 0, True
+        return {}, True
 
     candidate_files: list[tuple[str, str]] = []
     for line in status_proc.stdout.splitlines():
@@ -457,7 +777,6 @@ def collect_git_metrics(
             continue
         code = line[:2]
         path_part = line[3:].strip()
-        # Handle renames: "old -> new"
         if " -> " in path_part:
             path_part = path_part.split(" -> ", 1)[1].strip()
         path_part = path_part.strip('"').replace("\\", "/").lstrip("./")
@@ -470,7 +789,7 @@ def collect_git_metrics(
         ignored_paths = _git_ignored_paths(repo_root, [p for _, p in candidate_files], timeout)
 
     changed_file_set: set[str] = set()
-    untracked_files: list[str] = []
+    untracked_set: set[str] = set()
 
     for code, path_part in candidate_files:
         if code == "!!" and path_part.endswith("/"):
@@ -483,32 +802,106 @@ def collect_git_metrics(
                     if rel_child in ignored_paths or _is_excluded(rel_child, exclude_paths):
                         continue
                     changed_file_set.add(rel_child)
-                    untracked_files.append(rel_child)
+                    untracked_set.add(rel_child)
             continue
         if path_part in ignored_paths or _is_excluded(path_part, exclude_paths):
             continue
         changed_file_set.add(path_part)
         if code in ("??", "!!"):
-            untracked_files.append(path_part)
+            untracked_set.add(path_part)
 
-    # Check if HEAD exists so we avoid double-counting staged + unstaged edits
+    numstat: dict[str, tuple[int, int]] = {}
     has_head = _run_git(["rev-parse", "--verify", "HEAD"], repo_root, timeout)
-    changed_lines = 0
     if has_head is not None and has_head.returncode == 0:
         diff_proc = _run_git(["diff", "HEAD", "--numstat"], repo_root, timeout)
         if diff_proc is not None and diff_proc.returncode == 0:
-            changed_lines += _parse_numstat_lines(diff_proc.stdout, exclude_paths, ignored_paths)
+            numstat = _parse_numstat_map(diff_proc.stdout, exclude_paths, ignored_paths)
     else:
         for diff_args in (["diff", "--numstat"], ["diff", "--cached", "--numstat"]):
             diff_proc = _run_git(diff_args, repo_root, timeout)
             if diff_proc is not None and diff_proc.returncode == 0:
-                changed_lines += _parse_numstat_lines(diff_proc.stdout, exclude_paths, ignored_paths)
+                for rel, (a, d) in _parse_numstat_map(diff_proc.stdout, exclude_paths, ignored_paths).items():
+                    pa, pd = numstat.get(rel, (0, 0))
+                    numstat[rel] = (pa + a, pd + d)
 
-    if include_untracked:
-        for rel in untracked_files:
-            changed_lines += _count_text_file_lines(repo_root / rel)
+    snapshot: dict[str, dict[str, object]] = {}
+    for rel in sorted(changed_file_set):
+        if rel in untracked_set and include_untracked:
+            added = _count_text_file_lines(repo_root / rel)
+            deleted = 0
+        else:
+            added, deleted = numstat.get(rel, (0, 0))
+        snapshot[rel] = {
+            "added": added,
+            "deleted": deleted,
+            "sha1": _file_content_sha1(repo_root / rel),
+        }
 
-    return len(changed_file_set), changed_lines, True
+    return snapshot, True
+
+
+def _stat_int(stat: dict[str, object], key: str) -> int:
+    val = stat.get(key)
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+
+def compute_git_delta(
+    current: dict[str, dict[str, object]],
+    previous: dict[str, dict[str, object]],
+) -> tuple[int, int]:
+    """Compute `(changed_files, changed_lines)` added/modified since `previous` snapshot."""
+    files = 0
+    lines = 0
+    for rel, cur in current.items():
+        cur_added = _stat_int(cur, "added")
+        cur_deleted = _stat_int(cur, "deleted")
+        cur_sha = str(cur.get("sha1", ""))
+
+        prev = previous.get(rel)
+        if prev is None:
+            files += 1
+            lines += cur_added + cur_deleted
+            continue
+
+        prev_added = _stat_int(prev, "added")
+        prev_deleted = _stat_int(prev, "deleted")
+        prev_sha = str(prev.get("sha1", ""))
+
+        if cur_sha != prev_sha or cur_added != prev_added or cur_deleted != prev_deleted:
+            files += 1
+            delta = abs(cur_added - prev_added) + abs(cur_deleted - prev_deleted)
+            lines += max(1, delta)
+
+    return files, lines
+
+
+def collect_git_metrics(
+    cwd: Path | None,
+    *,
+    exclude_paths: tuple[str, ...] = (),
+    respect_gitignore: bool = True,
+    include_untracked: bool = True,
+    timeout: float = 3.0,
+) -> tuple[int, int, bool]:
+    """Return repo-wide `(changed_files, changed_lines, git_available)` for the git repository at `cwd`."""
+    snapshot, git_ok = collect_git_snapshot(
+        cwd,
+        exclude_paths=exclude_paths,
+        respect_gitignore=respect_gitignore,
+        include_untracked=include_untracked,
+        timeout=timeout,
+    )
+    if not git_ok:
+        return 0, 0, False
+    total_lines = 0
+    for item in snapshot.values():
+        a = item.get("added")
+        d = item.get("deleted")
+        if isinstance(a, int):
+            total_lines += a
+        if isinstance(d, int):
+            total_lines += d
+    return len(snapshot), total_lines, True
 
 
 def collect_turn_metrics(
@@ -518,20 +911,44 @@ def collect_turn_metrics(
     exclude_paths: tuple[str, ...] = (),
     respect_gitignore: bool = True,
     include_untracked: bool = True,
+    diff_scope: Literal["turn", "repo"] = "turn",
+    previous_git_snapshot: dict[str, dict[str, object]] | None = None,
     now: datetime | None = None,
-) -> TurnMetrics:
-    """Collect all turn metrics from transcript and git working tree."""
+) -> tuple[TurnMetrics, dict[str, dict[str, object]]]:
+    """Collect turn metrics and the current git snapshot for updating the per-turn baseline."""
     duration_seconds, tool_calls, assistant_turns, transcript_found = parse_transcript_metrics(
         transcript_path,
         now=now,
     )
-    changed_files, changed_lines, git_available = collect_git_metrics(
+    turn_fingerprint = extract_turn_fingerprint(transcript_path) if transcript_found else ""
+    current_snapshot, git_available = collect_git_snapshot(
         cwd,
         exclude_paths=exclude_paths,
         respect_gitignore=respect_gitignore,
         include_untracked=include_untracked,
     )
-    return TurnMetrics(
+
+    if diff_scope == "repo":
+        changed_files = len(current_snapshot)
+        changed_lines = sum(_stat_int(v, "added") + _stat_int(v, "deleted") for v in current_snapshot.values())
+    else:
+        tr_files, tr_lines, used_shell_tool = parse_transcript_turn_edits(
+            transcript_path,
+            cwd=cwd,
+            exclude_paths=exclude_paths,
+        )
+        # Only consult repo git-delta when a shell command ran in this turn (or no transcript exists);
+        # otherwise rely strictly on this turn's transcript edits so parallel agents or human edits
+        # in the same repo cannot cause false fires on read-only / zero-tool turns like `ping`.
+        if previous_git_snapshot is not None and (used_shell_tool or not transcript_found):
+            gd_files, gd_lines = compute_git_delta(current_snapshot, previous_git_snapshot)
+            changed_files = max(tr_files, gd_files)
+            changed_lines = max(tr_lines, gd_lines)
+        else:
+            changed_files = tr_files
+            changed_lines = tr_lines
+
+    metrics = TurnMetrics(
         duration_seconds=duration_seconds,
         tool_calls=tool_calls,
         assistant_turns=assistant_turns,
@@ -539,4 +956,6 @@ def collect_turn_metrics(
         changed_lines=changed_lines,
         transcript_found=transcript_found,
         git_available=git_available,
+        turn_fingerprint=turn_fingerprint,
     )
+    return metrics, current_snapshot

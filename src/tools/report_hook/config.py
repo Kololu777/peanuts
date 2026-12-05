@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 TriggerMode = Literal["any", "all"]
+DiffScope = Literal["turn", "repo"]
 
 DEFAULT_PROMPT_TEMPLATE = (
     "今回の作業が発火条件を満たしました（{matched_rules} / {summary}）。\n"
@@ -20,6 +21,7 @@ _VALID_TOP_KEYS = frozenset({"enabled", "trigger", "prompt", "state"})
 _VALID_TRIGGER_KEYS = frozenset(
     {
         "mode",
+        "diff_scope",
         "min_duration_seconds",
         "min_tool_calls",
         "min_assistant_turns",
@@ -59,6 +61,7 @@ class TriggerConfig:
     """Configurable threshold rules determining when the hook fires."""
 
     mode: TriggerMode = "any"
+    diff_scope: DiffScope = "turn"
     min_duration_seconds: float = 300.0
     min_tool_calls: int = 15
     min_assistant_turns: int = 0
@@ -141,6 +144,11 @@ def parse_config_dict(
         raise ConfigError(f"[trigger].mode must be 'any' or 'all', got {raw_mode!r}")
     mode: TriggerMode = "any" if raw_mode == "any" else "all"
 
+    raw_diff_scope = raw_trigger.get("diff_scope", "turn")
+    if raw_diff_scope not in ("turn", "repo"):
+        raise ConfigError(f"[trigger].diff_scope must be 'turn' or 'repo', got {raw_diff_scope!r}")
+    diff_scope: DiffScope = "turn" if raw_diff_scope == "turn" else "repo"
+
     raw_min_duration = raw_trigger.get("min_duration_seconds", 300.0)
     if not _is_non_negative_number(raw_min_duration):
         raise ConfigError("[trigger].min_duration_seconds must be a non-negative number")
@@ -189,6 +197,7 @@ def parse_config_dict(
 
     trigger_cfg = TriggerConfig(
         mode=mode,
+        diff_scope=diff_scope,
         min_duration_seconds=float(raw_min_duration),
         min_tool_calls=raw_min_tools,
         min_assistant_turns=raw_min_turns,
@@ -296,6 +305,7 @@ def config_to_dict(cfg: ReportHookConfig) -> dict[str, object]:
         "enabled": cfg.enabled,
         "trigger": {
             "mode": cfg.trigger.mode,
+            "diff_scope": cfg.trigger.diff_scope,
             "min_duration_seconds": cfg.trigger.min_duration_seconds,
             "min_tool_calls": cfg.trigger.min_tool_calls,
             "min_assistant_turns": cfg.trigger.min_assistant_turns,
@@ -335,6 +345,7 @@ def dump_config_toml(cfg: ReportHookConfig) -> str:
         "",
         "[trigger]",
         f"mode = {_toml_quote(t.mode)}",
+        f"diff_scope = {_toml_quote(t.diff_scope)}",
         f"min_duration_seconds = {dur_val}",
         f"min_tool_calls = {t.min_tool_calls}",
         f"min_assistant_turns = {t.min_assistant_turns}",

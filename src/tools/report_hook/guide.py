@@ -161,6 +161,10 @@ def _format_threshold_table(cfg: ReportHookConfig) -> str:
             f"`{t.mode}`（{'いずれか1つ達成で発火 (OR)' if t.mode == 'any' else '有効項目すべて達成で発火 (AND)'}）",
         ),
         (
+            "変更計測スコープ (`trigger.diff_scope`)",
+            f"`{t.diff_scope}`（{'このターン中の変更のみ計測' if t.diff_scope == 'turn' else 'リポジトリ全体の未コミット差分を計測'}）",
+        ),
+        (
             "経過時間 (`min_duration_seconds`)",
             f"`{int(t.min_duration_seconds)}s`" if t.min_duration_seconds > 0 else "`0` (無効)",
         ),

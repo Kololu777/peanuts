@@ -9,6 +9,10 @@ enabled = true
 # "all" = 有効な (> 0) 閾値をすべて超えたら発火 (AND)
 mode = "any"
 
+# "turn" = このターン中の変更のみ計測（直前ターンとの差分＋transcript編集ログ）
+# "repo" = リポジトリ全体の未コミット差分（git diff HEAD）を計測
+diff_scope = "turn"
+
 # 0 にするとその判定軸は無効になります
 min_duration_seconds = 300   # 直近ユーザー入力からの経過時間 (秒) 例: 300 = 5分
 min_tool_calls = 15          # 今回のターンでのツール実行回数

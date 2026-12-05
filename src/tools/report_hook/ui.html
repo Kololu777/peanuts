@@ -590,6 +590,17 @@
           </div>
         </div>
 
+        <div class="row-between">
+          <div>
+            <div style="font-weight: 600; font-size: 13px">変更規模の計測範囲 (`diff_scope`)</div>
+            <div class="slider-sub">未コミットの過去変更で誤発火させないため turn 推奨</div>
+          </div>
+          <div class="segmented" role="group" aria-label="Diff scope">
+            <button type="button" id="scopeTurnBtn" class="active">このターン (turn)</button>
+            <button type="button" id="scopeRepoBtn">未コミット全体 (repo)</button>
+          </div>
+        </div>
+
         <!-- Sliders -->
         <div class="slider-group" id="grpDuration">
           <div class="slider-head">
@@ -897,6 +908,7 @@
           enabled: true,
           trigger: {
             mode: "any",
+            diff_scope: "turn",
             min_duration_seconds: 300,
             min_tool_calls: 15,
             min_assistant_turns: 0,
@@ -962,6 +974,8 @@
         $("cfgEnabled").checked = Boolean(state.config.enabled);
         $("modeAnyBtn").classList.toggle("active", t.mode === "any");
         $("modeAllBtn").classList.toggle("active", t.mode === "all");
+        $("scopeTurnBtn").classList.toggle("active", (t.diff_scope || "turn") === "turn");
+        $("scopeRepoBtn").classList.toggle("active", t.diff_scope === "repo");
 
         const bindPair = (rngId, numId, grpId, lblId, val, labelFn) => {
           $(rngId).value = String(val);
@@ -1059,6 +1073,7 @@
           "",
           "[trigger]",
           `mode = ${q(t.mode)}`,
+          `diff_scope = ${q(t.diff_scope || "turn")}`,
           `min_duration_seconds = ${t.min_duration_seconds}`,
           `min_tool_calls = ${t.min_tool_calls}`,
           `min_assistant_turns = ${t.min_assistant_turns}`,
@@ -1407,6 +1422,19 @@
         });
         $("modeAllBtn").addEventListener("click", () => {
           state.config.trigger.mode = "all";
+          setDirty(true);
+          renderControlsFromState();
+          scheduleRefresh();
+        });
+
+        $("scopeTurnBtn").addEventListener("click", () => {
+          state.config.trigger.diff_scope = "turn";
+          setDirty(true);
+          renderControlsFromState();
+          scheduleRefresh();
+        });
+        $("scopeRepoBtn").addEventListener("click", () => {
+          state.config.trigger.diff_scope = "repo";
           setDirty(true);
           renderControlsFromState();
           scheduleRefresh();
