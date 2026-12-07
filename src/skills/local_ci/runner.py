@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -482,6 +483,31 @@ def _resolve_diff_base_ref(repo_root: Path, base_ref: str | None) -> str | None:
     return None
 
 
+_JUNIT_FORBIDDEN_XML_RE = re.compile(r"<!\s*(?:ENTITY\b|DOCTYPE\b[^>]*\[)", re.IGNORECASE)
+
+
+def _junit_has_failures(junit_path: Path) -> bool:
+    """Return True only when `junit_path` safely parses and contains at least one `<failure>` or `<error>` testcase."""
+    try:
+        raw = junit_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if not raw.strip() or _JUNIT_FORBIDDEN_XML_RE.search(raw):
+        return False
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return False
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+        if tag == "testcase":
+            for child in el:
+                ctag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+                if ctag in ("failure", "error"):
+                    return True
+    return False
+
+
 def _build_tester_pr_markdown(
     *,
     repo_root: Path,
@@ -562,7 +588,7 @@ def _build_tester_pr_markdown(
     if proc is None or proc.returncode not in (0, 1) or not proc.stdout.strip():
         return None, ()
 
-    covered_jobs = tuple(name for name, _p in junit_artifacts)
+    covered_jobs = tuple(name for name, jpath in junit_artifacts if _junit_has_failures(jpath))
     return proc.stdout.strip(), covered_jobs
 
 

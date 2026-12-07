@@ -1834,3 +1834,107 @@ def test_local_ci_integrates_with_peanuts_tester_for_junit_and_diff_coverage_pr_
     # Non-JUnit job (`lint`) still gets its `<details>` failure log, while JUnit-covered `test-gpu-py314` does not duplicate raw noise!
     assert "F401 unused import" in body
     assert "RAW_GPU_NOISE_SHOULD_NOT_BE_IN_DETAILS" not in body
+
+
+def test_pr_comment_redacts_tester_credentials_and_preserves_unexplained_failure_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skills.local_ci.github_reporter import format_pr_comment_markdown
+    from skills.local_ci.models import JobResult, RunSummary
+
+    # 1. `format_pr_comment_markdown` redacts x-access-token URLs and JWTs even when embedded via `tester_markdown`,
+    #    and preserves `<details>` logs for `timed_out` / `error` jobs even if listed in `junit_covered_jobs`.
+    summary_direct = RunSummary(
+        run_id="r-codex-1",
+        overall="failed",
+        repo_root=str(tmp_path),
+        commit_sha="b" * 40,
+        checkout_mode="snapshot",
+        started_at="2026-12-07T00:00:00+00:00",
+        finished_at="2026-12-07T00:01:00+00:00",
+        duration_seconds=60.0,
+        jobs=(
+            JobResult(
+                name="test-timeout",
+                backend="docker",
+                status="timed_out",
+                returncode=None,
+                duration_seconds=60.0,
+                command_preview=(),
+                log_excerpt="TIMEOUT_DIAGNOSTIC_DETAIL",
+                error="Timed out after 60s",
+            ),
+        ),
+    )
+    leaked_tester_md = (
+        "## ❌ Peanuts Tester Report: `FAILED`\n"
+        "url=https://x-access-token:super_secret_password@github.com/acme/private "
+        "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
+    rendered = format_pr_comment_markdown(
+        summary_direct,
+        include_failure_logs=True,
+        tester_markdown=leaked_tester_md,
+        junit_covered_jobs=("test-timeout",),
+    )
+    assert "super_secret_password" not in rendered
+    assert "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c" not in rendered
+    assert "x-access-token:***REDACTED***" in rendered
+    assert "***REDACTED_JWT***" in rendered
+    assert "TIMEOUT_DIAGNOSTIC_DETAIL" in rendered
+
+    # 2. End-to-end: a job that writes a PASSING junit.xml and then fails in a subsequent step
+    #    must still include its diagnostic `<details>` log excerpt!
+    monkeypatch.setenv("PEANUTS_TESTER_CACHE_DIR", str(tmp_path / "tester-cache"))
+    repo = tmp_path / "post_step_fail_repo"
+    _init_git_repo(repo)
+    cfg = parse_config_dict(
+        {
+            "runner": {"backend": "docker", "log_dir": str(tmp_path / "ci-logs")},
+            "github": {
+                "post_pr_comment": True,
+                "pr_comment_include_failure_logs": True,
+                "pr_comment_use_tester": True,
+            },
+            "jobs": [
+                {"name": "test-then-post-fail", "command": ["echo", "postfail"], "junit_xml": "junit.xml"},
+            ],
+        }
+    )
+
+    def _exec_post_fail(prepared: PreparedCommand, _t: float) -> ExecOutcome:
+        host_ws: Path | None = None
+        for idx, tok in enumerate(prepared.argv):
+            if tok == "-v" and idx + 1 < len(prepared.argv) and ":/workspace" in prepared.argv[idx + 1]:
+                host_ws = Path(prepared.argv[idx + 1].split(":/workspace", 1)[0])
+        assert host_ws is not None
+        (host_ws / "junit.xml").write_text(
+            '<?xml version="1.0"?><testsuite name="pytest" tests="1" failures="0" errors="0">'
+            '<testcase classname="t" name="test_pass" time="0.01"/></testsuite>',
+            encoding="utf-8",
+        )
+        return ExecOutcome(returncode=2, output="POST_PYTEST_STEP_FAILED_REASON\n")
+
+    posted: list[str] = []
+
+    def _gh_post(cmd: Sequence[str], _t: float) -> tuple[int, str, str]:
+        if any("/comments?per_page=100" in c for c in cmd):
+            return 0, "[]", ""
+        if "POST" in cmd:
+            for tok in cmd:
+                if tok.startswith("body="):
+                    posted.append(tok[len("body=") :])
+            return 0, json.dumps({"id": 88, "html_url": "https://example.invalid/c/88"}), ""
+        return 0, "{}", ""
+
+    run_ci(
+        cfg,
+        repo_root=repo,
+        comment_pr=True,
+        github_repo="Kololu777/sakuramoti2",
+        github_pr_number=351,
+        executor=_exec_post_fail,
+        gh_status_runner=_gh_post,
+    )
+    assert len(posted) == 1
+    assert "POST_PYTEST_STEP_FAILED_REASON" in posted[0]

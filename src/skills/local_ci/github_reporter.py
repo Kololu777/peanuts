@@ -275,12 +275,17 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def _redact_log_for_pr_comment(text: str, *, max_chars: int) -> str:
-    """Strip ANSI codes, redact common credential patterns, and bound excerpt size safely."""
+def _redact_secrets_for_pr_comment(text: str) -> str:
+    """Strip ANSI codes and redact common credential patterns (tokens, x-access-token URLs, JWTs)."""
     cleaned = _ANSI_STRIP_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     for pat, repl in _SECRET_REDACTION_PATTERNS:
         cleaned = pat.sub(repl, cleaned)
-    cleaned = cleaned.strip("\n")
+    return cleaned
+
+
+def _redact_log_for_pr_comment(text: str, *, max_chars: int) -> str:
+    """Strip ANSI codes, redact common credential patterns, and bound excerpt size safely."""
+    cleaned = _redact_secrets_for_pr_comment(text).strip("\n")
     if len(cleaned) > max_chars:
         cleaned = "... (truncated) ...\n" + cleaned[-(max_chars - 24) :].lstrip("\n")
     return cleaned
@@ -330,7 +335,7 @@ def format_pr_comment_markdown(
         )
 
     if tester_markdown and tester_markdown.strip():
-        lines.extend(["", "---", "", tester_markdown.strip()])
+        lines.extend(["", "---", "", _redact_secrets_for_pr_comment(tester_markdown.strip())])
     else:
         cov = summary.coverage
         if cov is not None:
@@ -376,7 +381,9 @@ def format_pr_comment_markdown(
     if include_failure_logs:
         structured_set = set(junit_covered_jobs)
         failed_jobs = [
-            j for j in summary.jobs if j.status in ("failed", "timed_out", "error") and j.name not in structured_set
+            j
+            for j in summary.jobs
+            if j.status in ("timed_out", "error") or (j.status == "failed" and j.name not in structured_set)
         ]
         if failed_jobs:
             lines.extend(["", "#### Failure Logs", ""])
