@@ -183,6 +183,7 @@ _GITHUB_KEYS = frozenset(
         "pr_comment_include_failure_logs",
         "pr_comment_max_log_chars",
         "pr_comment_use_tester",
+        "watch_branches",
     }
 )
 _VM_KEYS = frozenset({"command_prefix", "remote_workdir", "keep_remote_workdir", "use_ssh_agent"})
@@ -280,6 +281,7 @@ class GitHubReportConfig:
     pr_comment_include_failure_logs: bool = False
     pr_comment_max_log_chars: int = 4000
     pr_comment_use_tester: bool = False
+    watch_branches: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -579,6 +581,21 @@ def parse_config_dict(
     raw_max_log_chars = _int_val(gh_tbl, "pr_comment_max_log_chars", 4000, "github", minimum=200)
     if raw_max_log_chars > 20000:
         raise LocalCIConfigError(f"github.pr_comment_max_log_chars must be <= 20000, got {raw_max_log_chars}")
+    raw_watch_branches = _str_list(gh_tbl.get("watch_branches"), "github.watch_branches")
+    validated_watch_branches: list[str] = []
+    for br in raw_watch_branches:
+        if (
+            br.startswith("-")
+            or br.startswith("/")
+            or br.endswith("/")
+            or ".." in br
+            or "\x00" in br
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in br)
+        ):
+            raise LocalCIConfigError(f"Invalid branch name in github.watch_branches: {br!r}")
+        if br not in validated_watch_branches:
+            validated_watch_branches.append(br)
+
     github = GitHubReportConfig(
         status_context_prefix=_str_val(gh_tbl, "status_context_prefix", "peanuts-ci", "github"),
         report_on_start=_bool_val(gh_tbl, "report_on_start", True, "github"),
@@ -588,6 +605,7 @@ def parse_config_dict(
         pr_comment_include_failure_logs=_bool_val(gh_tbl, "pr_comment_include_failure_logs", False, "github"),
         pr_comment_max_log_chars=raw_max_log_chars,
         pr_comment_use_tester=_bool_val(gh_tbl, "pr_comment_use_tester", False, "github"),
+        watch_branches=tuple(validated_watch_branches),
     )
 
     vm_prefix = _str_list(vm_tbl.get("command_prefix"), "vm.command_prefix")

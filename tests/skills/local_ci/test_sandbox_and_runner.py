@@ -1938,3 +1938,149 @@ def test_pr_comment_redacts_tester_credentials_and_preserves_unexplained_failure
     )
     assert len(posted) == 1
     assert "POST_PYTEST_STEP_FAILED_REASON" in posted[0]
+
+
+def test_poller_watch_branches_runs_ci_saves_main_baseline_and_deduplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import skills.local_ci.runner as local_ci_runner
+    from skills.local_ci.config import LocalCIConfigError
+    from skills.local_ci.poller import PollStateStore, poll_once
+
+    state_dir = tmp_path / "tester-state"
+    monkeypatch.setenv("PEANUTS_TESTER_CACHE_DIR", str(tmp_path / "tester-cache"))
+    monkeypatch.setenv("PEANUTS_TESTER_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(local_ci_runner.shutil, "which", lambda _name: None)
+
+    # Reject invalid watch_branches names in config
+    with pytest.raises(LocalCIConfigError, match="watch_branches"):
+        parse_config_dict(
+            {
+                "github": {"watch_branches": ["-evil"]},
+                "jobs": [{"name": "lint", "command": ["echo", "ok"]}],
+            }
+        )
+
+    repo = tmp_path / "watch_branch_repo"
+    old_head_sha = _init_git_repo(repo)
+    subprocess.run(["git", "checkout", "-b", "advanced"], cwd=repo, check=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "m.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add m"], cwd=repo, check=True)
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    # Leave local checkout HEAD at the older commit so we verify the saved baseline records `head_sha`, not `old_head_sha`!
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True)
+    assert head_sha != old_head_sha
+
+    cfg = parse_config_dict(
+        {
+            "runner": {"backend": "docker", "default_image": "python:3.12-slim", "log_dir": str(tmp_path / "logs")},
+            "security": {
+                "allowed_repos": ["Kololu777/sakuramoti2"],
+                "allowed_authors": ["Kololu777"],
+                "allowed_senders": ["Kololu777"],
+                "allowed_author_associations": ["OWNER"],
+                "checkout_mode": "snapshot",
+            },
+            "github": {
+                "post_pr_comment": True,
+                "pr_comment_use_tester": True,
+                "watch_branches": ["main"],
+            },
+            "jobs": [
+                {"name": "coverage", "command": ["echo", "cov"], "coverage_xml": "coverage.xml"},
+            ],
+        }
+    )
+
+    sample_cov = """<?xml version="1.0"?>
+<coverage lines-valid="2" lines-covered="2" line-rate="1.0" branches-valid="0" branches-covered="0">
+  <packages><package name="src"><classes>
+    <class name="m.py" filename="src/m.py">
+      <lines><line number="1" hits="1"/><line number="2" hits="1"/></lines>
+    </class>
+  </classes></package></packages>
+</coverage>
+"""
+
+    def _exec(prepared: PreparedCommand, _t: float) -> ExecOutcome:
+        for idx, tok in enumerate(prepared.argv):
+            if tok == "-v" and idx + 1 < len(prepared.argv) and ":/workspace" in prepared.argv[idx + 1]:
+                host_ws = Path(prepared.argv[idx + 1].split(":/workspace", 1)[0])
+                (host_ws / "coverage.xml").write_text(sample_cov, encoding="utf-8")
+        return ExecOutcome(returncode=0, output="ok\n")
+
+    status_posts: list[str] = []
+    comment_posts: list[str] = []
+
+    def _gh(cmd: Sequence[str], _t: float) -> tuple[int, str, str]:
+        joined = " ".join(cmd)
+        if "pulls?state=open" in joined:
+            return 0, "[]", ""
+        if "repos/Kololu777/sakuramoti2/branches/main" in joined:
+            return 0, json.dumps({"name": "main", "commit": {"sha": head_sha}}), ""
+        if "/statuses/" in joined:
+            status_posts.append(joined)
+            return 0, "{}", ""
+        if "/issues/" in joined and "/comments" in joined:
+            comment_posts.append(joined)
+            return 0, "{}", ""
+        return 0, "{}", ""
+
+    store = PollStateStore(tmp_path / "poll-state.json")
+    # Cycle 1: runs CI on `main`, posts commit statuses (never PR comments), and saves `main` pter baseline!
+    res1 = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=True,
+        comment_pr=True,
+        executor=_exec,
+        gh_runner=_gh,
+    )
+    assert res1.error is None
+    assert res1.checked_prs == 0
+    assert len(res1.decisions) == 1
+    assert res1.decisions[0].branch == "main"
+    assert res1.decisions[0].action == "ran"
+    assert res1.decisions[0].overall == "passed"
+    assert status_posts and all(head_sha in p for p in status_posts)
+    assert comment_posts == []
+
+    # Verify `pter` saved the `main` baseline at 100.0% with the tested commit SHA (not stale local HEAD!)
+    baseline_files = list(state_dir.rglob("main.json"))
+    assert len(baseline_files) == 1
+    saved_snap = json.loads(baseline_files[0].read_text(encoding="utf-8"))
+    assert saved_snap["name"] == "main"
+    assert saved_snap["line_rate"] == 100.0
+    assert saved_snap["commit_sha"] == head_sha
+
+    # Cycle 2: same SHA on `main` is deduplicated as `skipped_seen`
+    res2 = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        executor=_exec,
+        gh_runner=_gh,
+    )
+    assert len(res2.decisions) == 1
+    assert res2.decisions[0].branch == "main"
+    assert res2.decisions[0].action == "skipped_seen"
+
+    # Unauthorized repo is fail-closed for watched branches
+    res_unauth = poll_once(
+        cfg,
+        repository="other/repo",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        gh_runner=lambda _c, _t: (0, "[]", ""),
+    )
+    assert len(res_unauth.decisions) == 1
+    assert res_unauth.decisions[0].action == "skipped_unauthorized"
