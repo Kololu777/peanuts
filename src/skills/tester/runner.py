@@ -1150,7 +1150,7 @@ def ingest_artifacts(
                 kind="test",
                 status=st,
                 reason=reason,
-                duration_ms=0,
+                duration_ms=pt.duration_ms,
                 cwd=".",
                 command=(str(jpath),),
                 exit_code=1 if st == "failed" else 0,

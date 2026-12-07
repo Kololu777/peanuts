@@ -398,3 +398,98 @@ if sys.argv[1] == "xml":
 
     assert main(["untrust", "--root", str(repo)]) == 0
     capsys.readouterr()
+
+
+def test_rich_markdown_coverage_directory_breakdown_lowest_files_short_sha_and_junit_duration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "rich_cov_repo"
+    _init_git_repo(repo)
+    (repo / "pkg" / "nn").mkdir(parents=True)
+    (repo / "pkg" / "ops").mkdir(parents=True)
+    (repo / "pkg" / "nn" / "layer.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n", encoding="utf-8")
+    (repo / "pkg" / "ops" / "math.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    # Non-Python commit (like CI workflow PR): 0 Python files changed, full 40-char SHA diff!
+    (repo / "README.md").write_text("docs update\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "docs"], cwd=repo, check=True, capture_output=True)
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    junit_xml = tmp_path / "test-gpu-py314.junit.xml"
+    junit_xml.write_text(
+        '<?xml version="1.0"?><testsuites><testsuite name="pytest" tests="2" time="235.9">'
+        '<testcase classname="t" name="test_a" time="1.0"/>'
+        '<testcase classname="t" name="test_b" time="2.0"/>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    cov_xml = tmp_path / "coverage-cpu-py314.coverage.xml"
+    cov_xml.write_text(
+        """<?xml version="1.0"?>
+<coverage lines-valid="6" lines-covered="4" branches-valid="4" branches-covered="3">
+  <packages>
+    <package name="pkg">
+      <classes>
+        <class name="layer.py" filename="pkg/nn/layer.py">
+          <lines>
+            <line number="1" hits="1"/>
+            <line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"/>
+            <line number="3" hits="0"/>
+            <line number="4" hits="0"/>
+          </lines>
+        </class>
+        <class name="math.py" filename="pkg/ops/math.py">
+          <lines>
+            <line number="1" hits="1" branch="true" condition-coverage="100% (2/2)"/>
+            <line number="2" hits="1"/>
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("PEANUTS_TESTER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("PEANUTS_TESTER_STATE_DIR", str(tmp_path / "state"))
+
+    rc = main(
+        [
+            "coverage",
+            "--from",
+            str(cov_xml),
+            "--junit",
+            str(junit_xml),
+            "--root",
+            str(repo),
+            "--diff",
+            f"HEAD~1...{head_sha}",
+            "--changed-only",
+            "--format",
+            "md",
+        ]
+    )
+    assert rc == 0
+    md = capsys.readouterr().out
+    # 1. Suite duration extracted from JUnit `<testsuite time="235.9">` (not 0ms!)
+    assert "`235.9s`" in md
+    # 2. Visual summary table with badges, progress bars, and shortened 7-char SHA
+    assert "| Metric | Coverage | Covered / Total | Progress |" in md
+    assert f"`HEAD~1...{head_sha[:7]}`" in md
+    assert head_sha not in md
+    assert "⚪ `N/A`" in md
+    # 3. Collapsible Directory Breakdown & Lowest-Coverage Files still present even when 0 Python files changed!
+    assert "<summary>📁 Coverage by Directory (2 directories)</summary>" in md
+    assert "`pkg/nn`" in md
+    assert "`pkg/ops`" in md
+    assert "<summary>📉 Lowest-Coverage Files (1 uncovered file)</summary>" in md
+    assert "`pkg/nn/layer.py`" in md

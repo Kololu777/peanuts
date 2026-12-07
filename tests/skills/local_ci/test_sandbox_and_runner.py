@@ -1827,6 +1827,9 @@ def test_local_ci_integrates_with_peanuts_tester_for_junit_and_diff_coverage_pr_
     assert "test-gpu-py314" in body
     assert "ghp_1234567890abcdefghij12345" not in body
     assert "### Coverage Summary" in body
+    assert "| Metric | Coverage | Covered / Total | Progress |" in body
+    assert "📁 Coverage by Directory" in body
+    assert "`1.2s`" in body or "`1.3s`" in body
     assert "src/calc.py" in body
     # Non-JUnit job (`lint`) still gets its `<details>` failure log, while JUnit-covered `test-gpu-py314` does not duplicate raw noise!
     assert "F401 unused import" in body

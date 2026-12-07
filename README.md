@@ -15,7 +15,7 @@ flowchart TB
     subgraph MICRO["完全独立マイクロサービス群 (Python 3.11+ 標準ライブラリのみ)"]
         BOTS["Bots (常駐・イベント駆動)\npeanuts-bot-cron\npeanuts-bot-github-pr"]
         HOOKS["Hooks (ライフサイクル割込)\npeanuts-hook-artifacts\npeanuts-hook-report"]
-        SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci"]
+        SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci\npter (peanuts-tester)\nswep (peanuts-sweeper)"]
     end
 
     CLIS["AI エージェント CLI\nClaude Code (claude) / Codex (codex) / Antigravity (agy)"]
@@ -42,6 +42,8 @@ Peanuts は必要なコンポーネントだけを選んで導入できます。
 | Python / JS・TS / Rust の未使用コード候補を収集し、誤検知を除いて安全に削除したい | **Dead Code** | `peanuts-skill-dead-code` | [ガイド](src/skills/dead_code/README.md) | [設計書](docs/skills-dead-code-architecture.md) |
 | PR の GitHub CI（Actions / Buildkite 等）のジョブ・ステップ状態と失敗ログを 1 コマンドで確認したい | **GH CI Check** | `peanuts-skill-gh-ci` | [ガイド](src/skills/gh_ci/README.md) | [設計書](docs/skills-gh-ci-architecture.md) |
 | ハードニング済み Docker / VM（ローカル・GCP）で安全にローカル＆Self-Hosted CI を回し GitHub PR へ結果を返したい | **Local CI** | `peanuts-skill-local-ci` | [ガイド](src/skills/local_ci/README.md) | [設計書](docs/skills-local-ci-architecture.md) |
+| Pytest / Vitest / Cargo のテスト＆カバレッジ（JUnit / Cobertura / LCOV）を統一フォーマット・PR Markdown・ベースライン差分で集計したい | **Tester** | `pter` / `peanuts-tester` | [ガイド](src/skills/tester/README.md) | - |
+| Python / TS・JS / Rust の lint・型チェック・フォーマットを BYOT 統一出力で一括検証したい | **Sweeper** | `swep` / `peanuts-sweeper` | [ガイド](src/skills/sweeper/README.md) | - |
 | 作業報告書や設計図解のスタンドアロン HTML の保存先を全 AI CLI で自動統一したい | **Artifacts Hook** | `peanuts-hook-artifacts` | [ガイド](src/hooks/artifacts_hook/README.md) | [全体設計](docs/overview-architecture.md) |
 
 ---
@@ -103,7 +105,7 @@ peanuts/
 │   ├── peanuts2/        # 次期オーケストレーター実験枠 (WIP)
 │   ├── bots/            # 常駐・イベント駆動 Bot 群 (cron, github_pr)
 │   ├── hooks/           # AI CLI ライフサイクル自動割込 Hook 群 (artifacts_hook, report_hook)
-│   └── skills/          # エージェントスキル (SKILL.md) + 補助 CLI 群 (report_skill, dead_code, gh_ci, local_ci)
+│   └── skills/          # エージェントスキル (SKILL.md) + 補助 CLI 群 (report_skill, dead_code, gh_ci, local_ci, tester, sweeper)
 ├── web/                 # Orchestrator 用 React / TypeScript フロントエンド
 ├── spec/                # TLA+ 形式仕様とモデル検査設定 (Orchestrator / MergeQueue / Completion)
 ├── docs/                # 全体設計書・個別設計書・ガイド・MkDocs フック

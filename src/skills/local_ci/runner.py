@@ -504,7 +504,15 @@ def _build_tester_pr_markdown(
         else resolved_base
     )
 
-    def _run_pter(diff_arg: str | None) -> subprocess.CompletedProcess[str] | None:
+    baseline_candidate: str | None = None
+    if coverage_artifacts and base_ref:
+        raw_b = base_ref.strip()
+        if raw_b.startswith("origin/"):
+            raw_b = raw_b[len("origin/") :]
+        if raw_b and not raw_b.startswith("-") and all(c.isalnum() or c in "._-" for c in raw_b) and len(raw_b) <= 64:
+            baseline_candidate = raw_b
+
+    def _run_pter(diff_arg: str | None, baseline_arg: str | None) -> subprocess.CompletedProcess[str] | None:
         if coverage_artifacts:
             cmd = [*base_cmd, "coverage", "--root", str(repo_root), "--no-repo-config", "--allow-no-tests"]
             for _name, cpath in coverage_artifacts:
@@ -513,6 +521,8 @@ def _build_tester_pr_markdown(
                 cmd.extend(["--junit", str(jpath)])
             if diff_arg:
                 cmd.extend(["--diff", diff_arg, "--changed-only"])
+            if baseline_arg:
+                cmd.extend(["--compare-baseline", baseline_arg])
             cmd.extend(["--max-failures", "25", "--max-files", "25", "--format", "md"])
         else:
             cmd = [*base_cmd, "pytest", "--root", str(repo_root), "--allow-no-tests"]
@@ -534,9 +544,21 @@ def _build_tester_pr_markdown(
         except (subprocess.TimeoutExpired, OSError):
             return None
 
-    proc = _run_pter(diff_spec)
-    if (proc is None or proc.returncode not in (0, 1)) and diff_spec is not None:
-        proc = _run_pter(None)
+    attempts: list[tuple[str | None, str | None]] = []
+    for pair in (
+        (diff_spec, baseline_candidate),
+        (diff_spec, None),
+        (None, baseline_candidate),
+        (None, None),
+    ):
+        if pair not in attempts:
+            attempts.append(pair)
+
+    proc: subprocess.CompletedProcess[str] | None = None
+    for d_arg, b_arg in attempts:
+        proc = _run_pter(d_arg, b_arg)
+        if proc is not None and proc.returncode in (0, 1) and proc.stdout.strip():
+            break
     if proc is None or proc.returncode not in (0, 1) or not proc.stdout.strip():
         return None, ()
 
