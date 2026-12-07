@@ -1,0 +1,20 @@
+# Example Peanuts Sweeper configuration
+# Place at ~/.config/peanuts/sweeper.toml (global) or <repo>/peanuts-sweeper.toml (or .peanuts-sweeper.toml)
+
+[tasks.lint]
+checks = ["ruff-lint", "ruff-fmt", "ty"]
+fail_on = "warning"
+
+[tasks.dead-code]
+checks = ["ruff-unused", "vulture", "skylos"]
+fail_on = "never"
+
+# Override or define a custom check (full table replacement)
+[checks.gitleaks]
+tool = "gitleaks"
+langs = ["repo"]
+cmd = ["gitleaks", "dir", ".", "--report-format", "sarif", "--report-path", "{output_file}"]
+converter = "sarif"
+ok_exit_codes = [0, 1]
+timeout_s = 120
+optional = true

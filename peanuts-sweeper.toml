@@ -1,0 +1,85 @@
+# Peanuts Sweeper repository configuration
+# Place at the repository root alongside pyproject.toml.
+# First time (or after edits), approve via: `uv run swep trust`
+
+[tasks.lint]
+checks = [
+  "ruff-lint",
+  "ruff-fmt",
+  "ty",
+  "oxlint",
+  "oxfmt",
+  "tsc",
+  "taplo-lint",
+]
+fail_on = "warning"
+
+[tasks.dead-code]
+checks = [
+  "ruff-unused",
+  "vulture",
+  "skylos",
+  "deptry",
+  "knip",
+]
+fail_on = "never"
+
+[tasks.security]
+checks = [
+  "gitleaks",
+  "osv-scanner",
+]
+fail_on = "warning"
+
+[tasks.docs]
+checks = [
+  "typos",
+  "lychee",
+]
+fail_on = "warning"
+
+# --- Web frontend (web/) checks ---
+
+[checks.oxlint]
+tool = "oxlint"
+langs = ["ts", "js"]
+cmd = ["oxlint", "--format", "json", "."]
+converter = "oxlint-json"
+cwd = "web"
+when_exists = ["package.json"]
+ok_exit_codes = [0, 1]
+timeout_s = 120
+optional = true
+
+[checks.oxfmt]
+tool = "oxfmt"
+langs = ["ts", "js"]
+cmd = ["oxfmt", "--list-different", "."]
+converter = "format-files"
+cwd = "web"
+when_exists = ["package.json"]
+ok_exit_codes = [0, 1]
+timeout_s = 120
+optional = true
+
+[checks.tsc]
+tool = "tsc"
+langs = ["ts"]
+cmd = ["tsc", "--noEmit", "--pretty", "false"]
+converter = "tsc-text"
+cwd = "web"
+when_exists = ["tsconfig.json"]
+ok_exit_codes = [0, 1, 2]
+timeout_s = 180
+optional = true
+
+[checks.knip]
+tool = "knip"
+langs = ["ts", "js"]
+cmd = ["knip", "--reporter", "json"]
+converter = "knip-json"
+cwd = "web"
+when_exists = ["package.json"]
+ok_exit_codes = [0, 1]
+timeout_s = 180
+optional = true

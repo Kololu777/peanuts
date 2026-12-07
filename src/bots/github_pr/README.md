@@ -1,114 +1,124 @@
-# `bots.github_pr` — Event-Driven GitHub PR Subscriber Bot
+# GitHub PR Bot ガイド (`peanuts-bot-github-pr`)
 
-`src/peanuts1` / `src/peanuts2` や他の bot・外部パッケージに一切依存せず、**Python 標準ライブラリのみ**で動作する **サブスクライバー型（非ポーリング）** の GitHub PR 監視 bot です。
+**GitHub PR Bot**（`bots.github_pr`）は、Python 3.11+ 標準ライブラリのみで動作する **完全非ポーリング（イベント駆動）** の GitHub PR 監視・自動反応 Bot です。
 
-アーキテクチャとシーケンス図は [docs/bots-github-pr-architecture.md](../../../docs/bots-github-pr-architecture.md) を参照してください。
+PR の作成・更新・レビュー・コメント・CI チェック結果をリアルタイムで購読し、条件に一致したイベントに対して任意のコマンド／AI CLI の実行や Output Sinks への配信、および PR ごとの CI 実施状況トラッキングを行います。
 
-## 特徴
+内部アーキテクチャとセキュリティ設計は [GitHub PR Bot 設計書](../../../docs/bots-github-pr-architecture.md) を参照してください。
 
-- **完全非ポーリング（2 つの Push 購読方式に両対応）**:
-  - **内蔵 HTTP Webhook サーバー (`[server]`)**: GitHub Webhook の `POST` を直接受信（`X-Hub-Signature-256` HMAC-SHA256 検証、`GET /healthz`、`application/json` & `application/x-www-form-urlencoded`、chunked 転送、ボディサイズ上限）。Tailscale Funnel / Cloudflare Tunnel / `gh webhook forward` との組み合わせにも最適。
-  - **アウトバウンド SSE リレー購読 (`[relay]`)**: `smee.io` などの SSE Webhook リレーへこちらから常時接続してプッシュ受信（**ローカル開発機でもポート開放・リバースプロキシ不要**、自動再接続＆指数バックオフ対応）。
-  - 片方だけでも両方同時でも起動可能。
-- **PR 関連イベントを幅広く正規化＆柔軟にフィルタ**:
-  - `pull_request`（`opened`, `synchronize`, `reopened`, `ready_for_review`, `closed`, 便利エイリアス `merged` 等）
-  - `pull_request_review`（`review_states = ["approved", "changes_requested", ...]`）
+---
+
+## 主な機能
+
+- **完全非ポーリング（直接 HTTP Webhook 受信に一本化）**:
+  - **内蔵 HTTP Webhook サーバー (`[server]`)**: GitHub Webhook の `POST` を直接受信（`X-Hub-Signature-256` 定数時間 HMAC-SHA256 検証、同時接続上限、リクエスト全体デッドライン、`GET /healthz` 完備）。
+  - NAT 配下では生 HTTP ボディをそのまま転送できる **`gh webhook forward` / Tailscale Funnel / Cloudflare Tunnel** を使用します（生バイト列の署名検証と相性が悪い SSE リレー `[relay]` はセキュリティ上の理由で廃止）。
+  - 既定で `[server].secret`（非空）が必須です（署名なしのローカル試験を行う場合のみループバック bind＋`allow_unsigned = true` を明示設定）。
+- **7 種類の PR 関連イベントを正規化**:
+  - `pull_request`（`opened`, `synchronize`, `reopened`, `ready_for_review`, `closed`, エイリアス `merged` 等）
+  - `pull_request_review`（`approved`, `changes_requested` 等）
   - `pull_request_review_comment`
-  - `issue_comment`（PR に紐づくコメントのみ自動抽出し、通常 Issue のコメントは無視）
-  - `check_run` / `check_suite`（PR に紐づく GitHub Actions 等の CI チェック）
-  - `status`（Buildkite / 自前 CI 等が使う GitHub Commit Status API イベント）
-- **CI 実施状況トラッカー（成功 / 失敗 / 実行中 / 未実施 の区別）**:
-  - `state_file` と `[required_checks]` を設定しておくと、受信した `pull_request` / `check_run` / `status` から PR ごと・最新コミット（`head_sha`）ごとの CI 状態を自動記録します。
-  - 新しいコミットが push（`synchronize`）されると新 `head_sha` に切り替わり、未報告の必須チェックは即座に **`NOT_RUN`（未実施）** として区別されます。
-  - `peanuts-bot-github-pr status -c github-pr.toml [--only not_run] [--json]` でいつでも一覧確認できます。
-  - リポジトリ glob（`owner/repo`, `owner/*`）、ベース/ヘッドブランチ、ラベル、Draft 除外、著者/送信者フィルタ（Bot 無限ループ防止）に対応。
-- **汎用ハンドラ実行 ＋ Output Sinks (`bots.cron` 互換思想)**:
-  - ルールごとに任意コマンド / AI CLI (`claude`, `codex`, `agy` 等) を実行（PR メタデータを環境変数 `GITHUB_PR_*`・プレースホルダ `{pr_url}` 等・stdin JSON で受け渡し）。
-  - `command` を省略すれば、マッチした PR イベントをそのまま Output Sinks（`command` stdin JSON / `webhook` / `jsonl`）へ流す純粋イベントルーターとして動作。
-- **運用ガード**:
-  - `X-GitHub-Delivery` による重複配送排除（LRU キャッシュ）
-  - PR 単位の並行制御（`per_pr_queue` / `per_pr_skip` / `allow`）
-  - Webhook は即時 `202 Accepted` を返して非同期実行（GitHub の 10 秒タイムアウト回避）
-  - `SIGINT` / `SIGTERM` で実行中ハンドラの完了を待つ graceful shutdown
+  - `issue_comment`（PR に紐づくコメントのみ自動抽出し、通常 Issue コメントは無視）
+  - `check_run` / `check_suite`（GitHub Actions 等のチェック）
+  - `status`（Commit Status API を使う外部 CI）
+- **SQLite WAL による CI 状態管理・永続重複排除・ジョブ耐久性 (`status`)**:
+  - `state_file`（例: `~/.local/share/peanuts/github-pr/pr-status.db`、標準ライブラリ `sqlite3` WAL モード・権限 `0o600`）と `[required_checks]` を設定すると、PR × 最新 `head_sha` ごとの必須チェック状態を **成功 (`passing`) / 失敗 (`failing`) / 実行中 (`pending`) / 未実施 (`not_run`)** の 4 状態で追跡します。
+  - `delivery_id` 重複排除・PR 状態更新・マッチ済みハンドラジョブ（`pending_jobs`）を単一の ACID トランザクションで永続化するため、クラッシュ／再起動時にも未実行ジョブを自動再開します。
+- **運用ガード**: PR 単位の並行制御（`per_pr_queue` / `per_pr_skip` / `allow`）、即時 `202 Accepted` 応答（GitHub の 10 秒タイムアウト回避）、`kill_grace_seconds` 付き Graceful Shutdown。
+
+---
 
 ## クイックスタート
 
 ```bash
 # 1. スターター設定を作成
-uv run peanuts-bot-github-pr init -o github-pr.toml
+peanuts-bot-github-pr init -o ~/.config/peanuts/github-pr.toml
 
-# 2. 設定の検証とルール一覧表示
-uv run peanuts-bot-github-pr validate -c github-pr.toml
-uv run peanuts-bot-github-pr list -c github-pr.toml
+# 2. 設定検証とルール一覧表示
+peanuts-bot-github-pr validate -c ~/.config/peanuts/github-pr.toml
+peanuts-bot-github-pr list -c ~/.config/peanuts/github-pr.toml
 
-# 3. ローカルで Webhook ペイロードをリプレイしてテスト
-uv run peanuts-bot-github-pr replay -c github-pr.toml --event pull_request --payload pr.json --no-outputs
+# 3. ローカルのサンプル Webhook JSON でテスト（通知なし）
+peanuts-bot-github-pr replay -c ~/.config/peanuts/github-pr.toml \
+  --event pull_request --payload sample-pr.json --no-outputs
 
 # 4. 常駐起動（Ctrl-C / SIGTERM で安全終了）
-uv run peanuts-bot-github-pr run -c github-pr.toml
+peanuts-bot-github-pr run -c ~/.config/peanuts/github-pr.toml
 ```
 
-外部依存がないため、システム標準の Python だけでも直接起動できます：
+- 環境変数 `GITHUB_PR_BOT_CONFIG=~/.config/peanuts/github-pr.toml` を設定すると `-c` を省略できます。
+- 依存ゼロのため、`PYTHONPATH=src python3 -m bots.github_pr run -c github-pr.toml` でも直接実行できます。
+
+### PR の CI ステータスを確認する
 
 ```bash
-PYTHONPATH=src python3 -m bots.github_pr run -c src/bots/github_pr/github-pr.example.toml
+# オープン中の全 PR の CI ステータスを一覧表示
+peanuts-bot-github-pr status -c ~/.config/peanuts/github-pr.toml
+
+# 必須チェックが未実施（NOT_RUN）の PR のみ抽出
+peanuts-bot-github-pr status -c ~/.config/peanuts/github-pr.toml --only not_run
+
+# リポジトリ・PR 番号で絞り込み / JSON 出力
+peanuts-bot-github-pr status -c ~/.config/peanuts/github-pr.toml --repo "owner/*" --json
 ```
 
-環境変数 `GITHUB_PR_BOT_CONFIG` を設定しておけば `-c` を省略できます。
+---
 
-## GitHub との接続方法
+## GitHub との接続方式（環境に合わせて 2 択）
 
-### パターン A: ローカル PC でポート開放なし（`smee.io` SSE リレー）
+| 方式 | 向いている環境 | HMAC 検証 | セットアップ概要 |
+| --- | --- | --- | --- |
+| **A. `gh webhook forward`**（手元開発推奨） | ローカル開発機（ポート開放不要） | 厳格検証あり | `[server]` に `secret = "${GITHUB_WEBHOOK_SECRET}"` を設定し、別ターミナルで `gh webhook forward` を実行 |
+| **B. 直接 Webhook 受信 / トンネル**（常駐推奨） | 公開サーバー / Tailscale Funnel / Cloudflare Tunnel | 厳格検証あり | `[server]` に `secret = "${GITHUB_WEBHOOK_SECRET}"` を設定し公開 URL を GitHub へ登録 |
 
-1. https://smee.io/new で専用チャネル URL（例: `https://smee.io/xxxxxx`）を取得します。
-2. 監視したい GitHub リポジトリの **Settings → Webhooks → Add webhook** で：
-   - **Payload URL**: 取得した `https://smee.io/xxxxxx`
-   - **Content type**: `application/json`
-   - **Events**: `Pull requests`, `Pull request reviews`, `Pull request review comments`, `Issue comments`, `Check runs` 等を選択
-3. `github-pr.toml` で `[server].enabled = false`、`[relay].enabled = true`、`url = "${SMEE_URL}"` を設定して起動：
-
-```bash
-export SMEE_URL="https://smee.io/xxxxxx"
-uv run peanuts-bot-github-pr run -c github-pr.toml
-```
-
-> **補足 (`smee.io` の署名検証)**: `smee.io` は受信した JSON ボディをパースして再シリアライズするため、元の生バイト列が失われます。デフォルトの `verify_signature = "if_raw"` は生バイト列を含むリレーでは `X-Hub-Signature-256` を厳格検証し、`smee.io` のようなパース済み JSON フレームでは警告を出して受理します。厳格な HMAC 検証が必須の場合はパターン B または C を使ってください。
-
-### パターン B: ローカル PC で `gh webhook forward` を使う（HMAC 検証あり）
-
-GitHub CLI が入っていれば、ポート開放なしで内蔵 HTTP Webhook サーバーへ転送できます：
+### 方式 A: `gh webhook forward` を使う例
 
 ```bash
 export GITHUB_WEBHOOK_SECRET="your-secret"
-# ターミナル 1: bot 起動
-uv run peanuts-bot-github-pr run -c github-pr.toml
-# ターミナル 2: GitHub CLI で Webhook をローカル転送
-gh webhook forward --repo=owner/repo --events=pull_request,pull_request_review,issue_comment --secret="$GITHUB_WEBHOOK_SECRET" --url=http://127.0.0.1:8787/webhook
+
+# ターミナル 1: Bot 起動
+peanuts-bot-github-pr run -c ~/.config/peanuts/github-pr.toml
+
+# ターミナル 2: GitHub CLI で Webhook をローカル転送（シングルユーザー開発機向け）
+# ※ `--secret` 引数は共有ホスト上では `ps` 等から他ユーザーに見える可能性があるため、
+#   本番／共有環境では方式 B（Tailscale Funnel / Cloudflare Tunnel + 環境変数のみ）を推奨します。
+gh webhook forward \
+  --repo=owner/repo \
+  --events=pull_request,pull_request_review,issue_comment,check_run \
+  --secret="$GITHUB_WEBHOOK_SECRET" \
+  --url=http://127.0.0.1:8787/webhook
 ```
 
-### パターン C: 公開サーバー / Tailscale Funnel / Cloudflare Tunnel で直接受信
+---
 
-`[server]` で `secret = "${GITHUB_WEBHOOK_SECRET}"` を設定し、公開 URL（例: `https://example.com/webhook`）を GitHub Webhook の Payload URL に登録します。
+## ハンドラコマンドへのコンテキスト受け渡し
 
-## ハンドラコマンドへ渡されるコンテキスト
+`[[rules]]` に `command` を設定すると、以下の 3 経路で PR メタデータを受け取れます（`command` を省略すれば純粋なイベントルーターとして `[[outputs]]` へのみ配信します）。
 
-`[[rules]]` に `command` を設定すると、以下の 3 経路で PR 情報を受け取れます：
-
-1. **標準入力（stdin）**: `pass_event_stdin = true`（デフォルト）のとき、正規化済み PR イベント JSON が 1 行で渡されます。
+1. **標準入力（stdin）**: `pass_event_stdin = true`（既定）のとき、正規化済み PR イベント JSON が 1 行で渡されます。
 2. **環境変数**: `GITHUB_PR_RULE_NAME`, `GITHUB_PR_DELIVERY_ID`, `GITHUB_PR_SOURCE`, `GITHUB_PR_EVENT`, `GITHUB_PR_ACTION`, `GITHUB_PR_REPO`, `GITHUB_PR_NUMBER`, `GITHUB_PR_TITLE`, `GITHUB_PR_URL`, `GITHUB_PR_STATE`, `GITHUB_PR_DRAFT`, `GITHUB_PR_MERGED`, `GITHUB_PR_AUTHOR`, `GITHUB_PR_SENDER`, `GITHUB_PR_BASE_BRANCH`, `GITHUB_PR_HEAD_BRANCH`, `GITHUB_PR_HEAD_SHA`, `GITHUB_PR_LABELS`, `GITHUB_PR_REVIEW_STATE`, `GITHUB_PR_CHECK_NAME`, `GITHUB_PR_CHECK_STATUS`, `GITHUB_PR_CHECK_CONCLUSION`, `GITHUB_PR_COMMENT_URL`
 3. **プレースホルダ置換**: `{rule_name}`, `{delivery_id}`, `{source}`, `{github_event}`, `{action}`, `{repo}`, `{repository}`, `{pr_number}`, `{pr_title}`, `{pr_url}`, `{pr_state}`, `{pr_author}`, `{sender}`, `{base_branch}`, `{head_branch}`, `{head_sha}`, `{labels}`, `{review_state}`, `{check_name}`, `{check_status}`, `{check_conclusion}`, `{comment_url}`
 
-> **セキュリティガード（シェルインジェクション防止＆許可リスト）**:
-> - **シェルインジェクション防止**: シェル文字列形式（`command = "..."`）に `{pr_title}` などのイベントプレースホルダを含めると **設定検証時および実行時に機械的に拒否**されます。プレースホルダを使う場合は必ず **配列指定（`command = ["cmd", "{pr_title}"]`、シェル非経由で直接 exec）** を使うか、シェル文字列なら **`"$GITHUB_PR_TITLE"` 環境変数 / stdin JSON** から読んでください。
-> - **許可リスト（Allowlist）**: トップレベル（全ルール共通）または `[[rules]]` 個別に `allowed_authors` / `allowed_senders`（またはルール側 `authors` / `senders`）、`allowed_author_associations`（`OWNER` / `MEMBER` / `COLLABORATOR` 等）、`ignore_forks = true`（外部フォークからの PR を拒否）を設定できます。特に公開リポジトリでは、自分の PR へ他人がコメントを付けられるため **`allowed_senders` / `senders`** の併用を推奨します。
+---
 
-## 共通イベント JSON スキーマ（Output Sinks）
+## セキュリティガード
+
+- **親環境秘密変数の自動剥奪 (`pass_env` ホワイトリスト)**: ハンドラ `command` および `output.command` の子プロセスからは、既定で `GH_TOKEN` / `GITHUB_TOKEN` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `AWS_*` / `SSH_AUTH_SOCK` / `*_SECRET` / `*_TOKEN` / `*_API_KEY` 等の秘密系環境変数が自動的に剥奪されます。特定の子コマンド（例: `peanuts-skill-local-ci --report-github`）へ明示的に渡す必要がある場合だけ、該当ルールまたは出力に `pass_env = ["GH_TOKEN"]` を指定してください（Bot 自身の Webhook 署名秘密鍵は `pass_env` に含めても絶対に渡しません）。
+- **シェル／オプションインジェクション防止**: シェル文字列形式（`command = "..."`）に `{pr_title}` などのイベントプレースホルダを含めると **設定検証時および実行時に機械的に拒否** されます。配列形式（`command = ["cmd", "--", "{pr_title}"]`）でも、`bash -c "... {pr_title}"` / `python -c "... {pr_title}"` / `ssh host "... {pr_title}"` のようなシェル・リモートシェル評価引数への埋め込みや、`--` より前でイベント由来値が `-` 始まりになるオプションインジェクションは拒否されます。
+- **許可リスト（Allowlist）— 空欄は全ブロック（Fail-Closed）**:
+  - `command`（または `output.command`）を実行するルールでは、**許可リスト（`allowed_authors`/`authors`・`allowed_senders`/`senders`・`allowed_author_associations`/`author_associations`）がすべて空欄の場合、0 人許可として全イベントをブロック（fail-closed）** します（また `ignore_forks` 既定 `true`・`allow_unsigned = true` との併用禁止を強制します）。
+  - コメント／レビュー系イベント（`issue_comment` / `pull_request_review` / `pull_request_review_comment`）では PR 作者ではなく **実際にコメント／レビューを書いた本人（`senders` または `author_associations`）** の許可が必須です。
+  - **他人／フォークの PR を目視確認後に回す（`ok-to-test` ラベル方式）**: 普段のルールは `authors = ["Kololu777"]` + `senders = ["Kololu777"]` にしておき、別ルールで `events = ["pull_request"]`・`actions = ["labeled"]`・`labels = ["ok-to-test"]`・`senders = ["Kololu777"]`・`ignore_forks = false` を定義すると、差分確認後にあなたが `ok-to-test` ラベルを付けた時点のコミット SHA だけを安全に承認実行できます（後続の他人の追加 push は自動で走りません）。
+
+---
+
+## 出力イベント JSON スキーマ（Output Sinks）
 
 ```json
 {
   "schema_version": 1,
   "event": "github.pr.handled",
-  "rule_name": "pr-lifecycle",
+  "rule_name": "watch-my-repo-prs",
   "status": "ok",
   "succeeded": true,
   "has_command": true,
@@ -124,15 +134,15 @@ gh webhook forward --repo=owner/repo --events=pull_request,pull_request_review,i
   "source": "webhook",
   "github_event": "pull_request",
   "action": "opened",
-  "repository": "Kololu777/peanuts",
+  "repository": "owner/repo",
   "pr_number": 42,
   "pr_title": "Add subscriber PR bot",
-  "pr_url": "https://github.com/Kololu777/peanuts/pull/42",
+  "pr_url": "https://github.com/owner/repo/pull/42",
   "pr_state": "open",
   "pr_draft": false,
   "pr_merged": false,
-  "pr_author": "Kololu777",
-  "sender": "Kololu777",
+  "pr_author": "octocat",
+  "sender": "octocat",
   "base_branch": "main",
   "head_branch": "feat/pr-bot",
   "head_sha": "abc1234",

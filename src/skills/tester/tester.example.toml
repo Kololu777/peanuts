@@ -1,0 +1,32 @@
+# Example Peanuts Tester configuration
+# Place at ~/.config/peanuts/tester.toml (global) or <repo>/peanuts-tester.toml (repo, approve via `pter trust`)
+
+[tasks.test]
+suites = ["pytest", "vitest", "cargo-test"]
+
+[tasks.coverage]
+suites = ["pytest-cov"]
+fail_under = 80.0
+diff_fail_under = 85.0
+
+[suites.pytest-cov]
+tool = "pytest"
+kind = "both"
+langs = ["py"]
+cmd = [
+  "pytest",
+  "-o",
+  "junit_family=xunit2",
+  "--junitxml={junit_file}",
+  "--cov=src",
+  "--cov-branch",
+  "--cov-report=xml:{cov_file}",
+  "{extra_args}",
+]
+test_converter = "junit-xml"
+coverage_converter = "cobertura-xml"
+ok_exit_codes = [0, 1]
+no_tests_exit_codes = [5]
+collection_error_exit_codes = [2]
+timeout_s = 600
+optional = false

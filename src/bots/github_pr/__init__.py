@@ -1,4 +1,4 @@
-"""Event-driven GitHub Pull Request subscriber bot (Python standard library only)."""
+"""Event-driven GitHub Pull Request subscriber bot (direct HTTP webhook only, stdlib only)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,6 @@ from bots.github_pr.config import (
     ConcurrencyPolicy,
     ConfigError,
     GitHubPRBotConfig,
-    RelayConfig,
-    RelaySignaturePolicy,
     RuleConfig,
     ServerConfig,
     load_config,
@@ -28,7 +26,6 @@ from bots.github_pr.outputs import (
     OutputWhen,
     build_event_payload,
 )
-from bots.github_pr.relay import RelayWebhookMessage, SSEFrame, SSERelaySubscriber, parse_relay_envelope
 from bots.github_pr.runner import (
     DeliveryOutcome,
     DeliveryStatus,
@@ -68,13 +65,8 @@ __all__ = [
     "PRCheckSummary",
     "PRStateStore",
     "PullRequestEvent",
-    "RelayConfig",
-    "RelaySignaturePolicy",
-    "RelayWebhookMessage",
     "RuleConfig",
     "RuleResult",
-    "SSEFrame",
-    "SSERelaySubscriber",
     "SUPPORTED_GITHUB_EVENTS",
     "ServerConfig",
     "WebhookServer",
@@ -84,7 +76,6 @@ __all__ = [
     "load_config",
     "normalize_github_event",
     "parse_config_dict",
-    "parse_relay_envelope",
     "resolve_required_checks",
     "rule_matches_event",
     "verify_github_signature",

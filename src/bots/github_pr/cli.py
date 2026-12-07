@@ -1,4 +1,4 @@
-"""CLI entrypoint for the standalone GitHub PR subscriber bot (stdlib only)."""
+"""CLI entrypoint for the standalone GitHub PR subscriber bot (direct HTTP webhook only, stdlib only)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import sys
 from collections.abc import Sequence
@@ -15,52 +16,43 @@ from pathlib import Path
 from bots.github_pr import __version__
 from bots.github_pr.config import ConfigError, GitHubPRBotConfig, load_config
 from bots.github_pr.events import SUPPORTED_GITHUB_EVENTS
-from bots.github_pr.relay import SSERelaySubscriber
-from bots.github_pr.runner import GitHubPRBot
+from bots.github_pr.runner import GitHubPRBot, rule_executes_host_command, rule_has_empty_command_allowlist
 from bots.github_pr.state import OverallStatus, PRStateStore
 from bots.github_pr.webhook_server import WebhookServer
 
-DEFAULT_EXAMPLE_TOML = r"""# Peanuts standalone GitHub PR subscriber bot configuration (event-driven, zero polling)
+DEFAULT_EXAMPLE_TOML = r"""# Peanuts standalone GitHub PR subscriber bot configuration (event-driven HTTP webhook, zero polling)
 # Run with: python -m bots.github_pr run -c github-pr.toml
 # Or:       peanuts-bot-github-pr run -c github-pr.toml
 
 log_level = "INFO"
 dedup_cache_size = 1000
 
-# Persistent PR & CI check status tracker (used by `peanuts-bot-github-pr status`)
-state_file = "./state/pr-status.json"
+# Persistent SQLite PR & CI check status tracker + durable job queue + delivery deduplication
+state_file = "./state/pr-status.db"
+
+# Security allowlists (MUST stay above the first [table] header):
+# Restrict who can trigger handlers/commands and block fork PRs (fail-closed).
+# allowed_authors = ["owner"]
+# allowed_senders = ["owner"]
+# allowed_author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
+ignore_forks = true
 
 # Expected CI check names per repo (missing checks for a PR's head_sha show as NOT_RUN)
 # [required_checks]
 # "owner/repo" = ["pytest", "lint", "local-gpu-test"]
 
-# Security allowlists (optional global guards applied before any rule):
-# Restrict who can trigger handlers/commands and block fork PRs if desired.
-# allowed_authors = ["owner"]
-# allowed_senders = ["owner"]
-# allowed_author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
-# ignore_forks = true
-
-# 1. Built-in HTTP Webhook Receiver
-#    Point a GitHub repository/org webhook (or `gh webhook forward` / Tailscale Funnel / Cloudflare Tunnel)
-#    at http://<host>:<port>/webhook
+# Built-in HTTP Webhook Receiver (direct HTTP + HMAC-SHA256)
+# For NAT traversal without port forwarding, forward raw HTTP bytes with:
+#   - `gh webhook forward --repo owner/repo --events pull_request --url http://127.0.0.1:8787/webhook`
+#   - Tailscale Funnel or Cloudflare Tunnel (`cloudflared`)
 [server]
 enabled = true
 host = "127.0.0.1"
 port = 8787
 path = "/webhook"
 health_path = "/healthz"
-# Recommended: set GITHUB_WEBHOOK_SECRET in your environment and uncomment:
-# secret = "${GITHUB_WEBHOOK_SECRET}"
-
-# 2. Outbound SSE Relay Subscriber (no public port required!)
-#    Create a channel at https://smee.io/new, set it as your GitHub Webhook Payload URL,
-#    and enable [relay] below to receive PR events directly over a persistent SSE stream.
-[relay]
-enabled = false
-url = "${SMEE_URL}"
-# secret = "${GITHUB_WEBHOOK_SECRET}"
-# verify_signature = "if_raw"   # "if_raw" | "required" | "disabled"
+# Required whenever any enabled rule/output executes a command:
+secret = "${GITHUB_WEBHOOK_SECRET}"
 
 # Global output sinks (applied to all rules unless inherit_outputs = false)
 [[outputs]]
@@ -69,66 +61,46 @@ type = "jsonl"
 path = "./outbox/pr-events.jsonl"
 when = "always"
 
-# Example: Slack Incoming Webhook notification
-# [[outputs]]
-# name = "slack-pr-alerts"
-# type = "webhook"
-# url = "${SLACK_WEBHOOK_URL}"
-# when = "always"
-# [outputs.payload]
-# text = "[{github_event}:{action}] {repo}#{pr_number} {pr_title}\n{pr_url}"
-
-# Example: pipe handled PR event JSON to another CLI / Quickshell Inbox / bot
-# [[outputs]]
-# name = "inbox-pipe"
-# type = "command"
-# command = ["peanuts-pr", "ingest"]
-# when = "always"
-
 # Rule 1: Watch opened / updated / ready PRs on a specific repository
 [[rules]]
 name = "watch-my-repo-prs"
 repos = ["owner/repo"]
 events = ["pull_request"]
 actions = ["opened", "reopened", "ready_for_review", "synchronize"]
+authors = ["owner"]
+senders = ["owner"]
 ignore_drafts = true
 ignore_authors = ["dependabot[bot]"]
 concurrency = "per_pr_queue"
-# Optional handler command (omit `command` to forward matched events straight to [[outputs]])
-command = ["echo", "PR #{pr_number} ({action}) in {repo}: {pr_title} ({pr_url})"]
+# Optional handler command (if allowlists are left blank on a `command` rule, all events are blocked fail-closed!)
+command = ["echo", "--", "PR #{pr_number} ({action}) in {repo}: {pr_title} ({pr_url})"]
 timeout_seconds = 60
+kill_grace_seconds = 30
 
-# Rule 2: Watch PR reviews & PR comments (non-PR issue comments are ignored automatically)
+# Rule 2 (Optional): Approve external / fork PRs by adding `ok-to-test` label yourself (`sender = "owner"`)
 # [[rules]]
-# name = "watch-pr-reviews"
+# name = "ok-to-test-approval"
 # repos = ["owner/repo"]
-# events = ["pull_request_review", "pull_request_review_comment", "issue_comment"]
-# actions = ["submitted", "created"]
-# review_states = ["changes_requested", "approved"]
-# command = [
-#   "claude", "-p",
-#   "Review event ({github_event}:{action}) on {repo}#{pr_number} ({pr_url}). Summarize action items from stdin JSON."
-# ]
-# timeout_seconds = 300
-
-# Rule 3: Watch failed CI checks on PRs targeting main
-# [[rules]]
-# name = "watch-ci-failures"
-# repos = ["owner/repo"]
-# events = ["check_run", "check_suite"]
-# actions = ["completed"]
-# base_branches = ["main"]
-# check_conclusions = ["failure", "timed_out"]
+# events = ["pull_request"]
+# actions = ["labeled"]
+# labels = ["ok-to-test"]
+# senders = ["owner"]
+# ignore_forks = false
+# concurrency = "per_pr_queue"
+# command = ["echo", "--", "Approved {repo}#{pr_number} @ {head_sha}"]
 """
 
 
 def _configure_logging(level_name: str) -> None:
     level = getattr(logging, level_name.upper(), logging.INFO)
+    root = logging.getLogger()
+    if root.handlers:
+        root.setLevel(level)
+        return
     logging.basicConfig(
         level=level,
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S%z",
-        force=True,
     )
 
 
@@ -146,30 +118,26 @@ async def run_subscribers(
     stop_event: asyncio.Event | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
-    """Run all enabled subscribers (`[server]` and/or `[relay]`) until `stop_event` is set."""
+    """Run the HTTP webhook receiver (`[server]`) until `stop_event` is set."""
     log = logger or logging.getLogger("bots.github_pr")
     pr_bot = bot or GitHubPRBot(config, logger=log)
     stopper = stop_event or asyncio.Event()
 
     server: WebhookServer | None = None
-    relay_task: asyncio.Task[None] | None = None
 
     try:
+        # MED-03: Resume unfinished durable jobs BEFORE opening the HTTP listening socket so
+        # newly arriving webhooks cannot race with `claim_unfinished_jobs()` and execute twice.
+        await pr_bot.resume_pending_jobs()
         if config.server is not None and config.server.enabled:
             server = WebhookServer(config.server, pr_bot, logger=log.getChild("server"))
             await server.start()
-
-        if config.relay is not None and config.relay.enabled:
-            relay = SSERelaySubscriber(config.relay, pr_bot, logger=log.getChild("relay"))
-            relay_task = asyncio.create_task(relay.run_forever(stopper), name="github-pr-relay")
 
         await stopper.wait()
     finally:
         stopper.set()
         if server is not None:
             await server.stop()
-        if relay_task is not None:
-            await asyncio.gather(relay_task, return_exceptions=True)
         await pr_bot.wait_for_pending()
         log.info("GitHub PR bot stopped.")
 
@@ -182,7 +150,7 @@ async def _run_with_signals(config: GitHubPRBotConfig) -> None:
         try:
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:
-            signal.signal(sig, lambda *_args: stop_event.set())
+            signal.signal(sig, lambda *_args: loop.call_soon_threadsafe(stop_event.set))
 
     await run_subscribers(config, stop_event=stop_event)
 
@@ -190,13 +158,13 @@ async def _run_with_signals(config: GitHubPRBotConfig) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="peanuts-bot-github-pr",
-        description="Standalone event-driven GitHub PR subscriber bot (Webhook + SSE relay, zero external deps).",
+        description="Standalone event-driven GitHub PR subscriber bot (direct HTTP Webhook + HMAC-SHA256, zero external deps).",
     )
     parser.add_argument("--version", action="version", version=f"peanuts-bot-github-pr {__version__}")
 
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
-    run_parser = subparsers.add_parser("run", help="Start the Webhook server and/or SSE relay subscriber.")
+    run_parser = subparsers.add_parser("run", help="Start the HTTP Webhook server.")
     run_parser.add_argument("-c", "--config", help="Path to TOML config file (or GITHUB_PR_BOT_CONFIG env var).")
     run_parser.add_argument(
         "--log-level",
@@ -215,7 +183,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Show tracked PR CI check statuses (distinguishing success / failure / pending / not_run).",
     )
     status_parser.add_argument("-c", "--config", help="Path to TOML config file (or GITHUB_PR_BOT_CONFIG env var).")
-    status_parser.add_argument("--repo", help="Filter by repository glob pattern (e.g. 'Kololu777/sakuramoti2').")
+    status_parser.add_argument("--repo", help="Filter by repository glob pattern (e.g. 'owner/repo').")
     status_parser.add_argument("--pr", type=int, help="Filter by a specific PR number.")
     status_parser.add_argument(
         "--only",
@@ -277,8 +245,27 @@ def _cmd_validate(config_path: str | None) -> int:
     transports: list[str] = []
     if cfg.server is not None and cfg.server.enabled:
         transports.append(f"webhook=http://{cfg.server.host}:{cfg.server.port}{cfg.server.path}")
-    if cfg.relay is not None and cfg.relay.enabled:
-        transports.append(f"relay={cfg.relay.url}")
+    for rule in cfg.rules:
+        if not rule.enabled:
+            continue
+        if rule_has_empty_command_allowlist(cfg, rule):
+            print(
+                f"Warning: rule {rule.name!r} executes a command with empty allowlists; "
+                "all events will be blocked (fail-closed) until senders/authors/author_associations is set.",
+                file=sys.stderr,
+            )
+        if rule.ignore_forks is not None:
+            eff_if = rule.ignore_forks
+        elif cfg.ignore_forks is not None:
+            eff_if = cfg.ignore_forks
+        else:
+            eff_if = rule_executes_host_command(cfg, rule)
+        if eff_if and any(ev in ("issue_comment", "status") for ev in rule.events):
+            print(
+                f"Warning: rule {rule.name!r} listens to issue_comment/status while ignore_forks=true; "
+                "GitHub omits fork metadata on those events so they will fail-close unless rule sets ignore_forks=false.",
+                file=sys.stderr,
+            )
     print(f"OK: {len(cfg.rules)} rule(s) loaded ({enabled_rules} enabled), subscribers=[{', '.join(transports)}]")
     return 0
 
@@ -356,6 +343,8 @@ def _cmd_replay(
             sys.stderr.write(res.stderr)
         if not res.succeeded:
             exit_code = 124 if res.timed_out else (res.returncode if res.returncode else 1)
+        elif any(not d.succeeded and not d.skipped for d in res.output_results):
+            exit_code = 1
     return exit_code
 
 
@@ -386,7 +375,7 @@ def _cmd_status(
     elif only == "not_run":
         only_status = "not_run"
 
-    store = PRStateStore(cfg.state_file)
+    store = PRStateStore(cfg.state_file, read_only=True)
     summaries = store.list_summaries(
         required_checks=cfg.required_checks,
         repo_filter=repo,
@@ -403,13 +392,18 @@ def _cmd_status(
         print("No matching tracked PRs found.")
         return 0
 
+    _ctrl_re = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])|[\x00-\x1f\x7f-\x9f]")
+
+    def _clean(text: str) -> str:
+        return " ".join(_ctrl_re.sub("", text).splitlines()).strip()
+
     for summary in summaries:
         sha_short = summary.head_sha[:7] if summary.head_sha else "-"
-        branches = f"{summary.base_branch} <- {summary.head_branch}" if summary.base_branch else "-"
-        state_suffix = "" if summary.pr_state == "open" else f" [{summary.pr_state.upper()}]"
+        branches = f"{_clean(summary.base_branch)} <- {_clean(summary.head_branch)}" if summary.base_branch else "-"
+        state_suffix = "" if summary.pr_state == "open" else f" [{_clean(summary.pr_state).upper()}]"
         print(
-            f"[{summary.overall_status.upper()}] {summary.repository}#{summary.pr_number}{state_suffix} "
-            f"(sha={sha_short}, {branches}) {summary.pr_title}"
+            f"[{summary.overall_status.upper()}] {_clean(summary.repository)}#{summary.pr_number}{state_suffix} "
+            f"(sha={sha_short}, {branches}) {_clean(summary.pr_title)}"
         )
         if not summary.checks:
             print("  - [NOT_RUN] (no checks reported yet)")
@@ -418,10 +412,10 @@ def _cmd_status(
             req_tag = "required" if chk.required else "optional"
             detail_parts: list[str] = [f"({req_tag})"]
             if chk.conclusion and chk.conclusion not in (chk.state,):
-                detail_parts.append(f"conclusion={chk.conclusion}")
+                detail_parts.append(f"conclusion={_clean(chk.conclusion)}")
             if chk.details_url:
-                detail_parts.append(chk.details_url)
-            print(f"  - [{chk.state.upper()}] {chk.name} {' '.join(detail_parts)}")
+                detail_parts.append(_clean(chk.details_url))
+            print(f"  - [{chk.state.upper()}] {_clean(chk.name)} {' '.join(detail_parts)}")
     return 0
 
 
@@ -432,6 +426,12 @@ def _cmd_run(config_path: str | None, log_level_override: str | None) -> int:
         asyncio.run(_run_with_signals(cfg))
     except KeyboardInterrupt:
         pass
+    except ValueError as exc:
+        print(f"Config error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Server error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

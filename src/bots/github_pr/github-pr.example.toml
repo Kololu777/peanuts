@@ -1,21 +1,21 @@
-# Example configuration for `bots.github_pr` (event-driven GitHub PR subscriber bot)
+# Example configuration for `bots.github_pr` (event-driven HTTP webhook GitHub PR subscriber bot)
 # Validate: uv run peanuts-bot-github-pr validate -c src/bots/github_pr/github-pr.example.toml
-# Run:      uv run peanuts-bot-github-pr run -c src/bots/github_pr/github-pr.example.toml
+# Run:      GITHUB_WEBHOOK_SECRET=... uv run peanuts-bot-github-pr run -c src/bots/github_pr/github-pr.example.toml
 
 log_level = "INFO"
 dedup_cache_size = 1000
 
-# Persistent PR & CI check state store (tracks success / failure / pending / not_run per head_sha)
-state_file = "./state/pr-status.json"
+# Persistent SQLite PR & CI check state store + durable job queue + delivery deduplication
+state_file = "./state/pr-status.db"
 
-[required_checks]
-"Kololu777/peanuts" = ["pytest", "ruff", "ty"]
-
-# Global security allowlists (applied before all rules; uncomment to enforce):
+# Global security allowlists (MUST stay above the first [table] header; uncomment to enforce):
 # allowed_authors = ["Kololu777"]
 # allowed_senders = ["Kololu777"]
 # allowed_author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
-# ignore_forks = true
+ignore_forks = true
+
+[required_checks]
+"Kololu777/peanuts" = ["pytest", "ruff", "ty"]
 
 [server]
 enabled = true
@@ -23,13 +23,7 @@ host = "127.0.0.1"
 port = 8787
 path = "/webhook"
 health_path = "/healthz"
-# secret = "${GITHUB_WEBHOOK_SECRET}"
-
-[relay]
-enabled = false
-url = "${SMEE_URL}"
-# secret = "${GITHUB_WEBHOOK_SECRET}"
-# verify_signature = "if_raw"
+secret = "${GITHUB_WEBHOOK_SECRET}"
 
 [[outputs]]
 name = "pr-events-jsonl"
@@ -42,15 +36,31 @@ name = "pr-lifecycle"
 repos = ["Kololu777/peanuts"]
 events = ["pull_request"]
 actions = ["opened", "reopened", "ready_for_review", "synchronize", "merged"]
+authors = ["Kololu777"]
+senders = ["Kololu777"]
 ignore_drafts = true
 concurrency = "per_pr_queue"
-command = ["echo", "[{action}] {repo}#{pr_number} {pr_title} ({pr_url})"]
+command = ["echo", "--", "[{action}] {repo}#{pr_number} {pr_title} ({pr_url})"]
 timeout_seconds = 60
+
+# Optional `ok-to-test` rule: run on third-party / fork PRs ONLY when `Kololu777` adds `ok-to-test` label
+# [[rules]]
+# name = "pr-ok-to-test"
+# repos = ["Kololu777/peanuts"]
+# events = ["pull_request"]
+# actions = ["labeled"]
+# labels = ["ok-to-test"]
+# senders = ["Kololu777"]
+# ignore_forks = false
+# concurrency = "per_pr_queue"
+# command = ["echo", "--", "[ok-to-test] {repo}#{pr_number} @ {head_sha}"]
 
 [[rules]]
 name = "pr-reviews-and-comments"
 repos = ["Kololu777/peanuts"]
-events = ["pull_request_review", "pull_request_review_comment", "issue_comment"]
+# Note: `issue_comment` payloads omit fork status, so global `ignore_forks = true`
+# fail-closes them. Use `pull_request_review` / `pull_request_review_comment` here.
+events = ["pull_request_review", "pull_request_review_comment"]
 actions = ["submitted", "created"]
 # No `command` -> matched events are forwarded directly to [[outputs]]
 

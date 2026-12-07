@@ -3,25 +3,132 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import os
 import re
+import signal
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import IO, TYPE_CHECKING, Literal, Protocol, TypeVar
 
 from bots.github_pr.events import PullRequestEvent
+
+_F = TypeVar("_F", bound=Callable[..., object])
+if TYPE_CHECKING:
+    from typing import override
+else:
+    try:
+        from typing import override
+    except ImportError:  # Python 3.11 compatibility (PEP 698 added in 3.12)
+
+        def override(func: _F, /) -> _F:  # noqa: UP047
+            return func
+
 
 OutputType = Literal["command", "webhook", "jsonl"]
 OutputWhen = Literal["always", "on_success", "on_failure"]
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _KILL_GRACE_SECONDS = 5.0
+_MAX_CMD_OUTPUT_BYTES = 256 * 1024
+_NEVER_PASSABLE_BOT_SECRETS = frozenset({"GITHUB_WEBHOOK_SECRET", "SMEE_URL"})
+_DEFAULT_STRIPPED_SECRET_ENV_NAMES = frozenset(
+    {
+        "GITHUB_WEBHOOK_SECRET",
+        "SMEE_URL",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GITHUB_PAT",
+        "BUILDKITE_API_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "CLAUDE_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GCP_SERVICE_ACCOUNT_KEY",
+        "SSH_AUTH_SOCK",
+        "NPM_TOKEN",
+        "PYPI_TOKEN",
+        "HF_TOKEN",
+        "SLACK_WEBHOOK_URL",
+        "DOCKER_AUTH_CONFIG",
+        "DOCKER_CONFIG",
+        "GIT_ASKPASS",
+        "PGPASSWORD",
+        "MYSQL_PWD",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "MONGODB_URI",
+        "KUBECONFIG",
+        "TS_AUTHKEY",
+        "TAILSCALE_AUTHKEY",
+        "CLOUDFLARE_API_TOKEN",
+        "DIGITALOCEAN_ACCESS_TOKEN",
+        "VAULT_TOKEN",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "PYTHONSTARTUP",
+        "BASH_ENV",
+        "ENV",
+    }
+)
+_SECRET_ENV_SUFFIXES = (
+    "_SECRET",
+    "_SECRET_KEY",
+    "_ACCESS_KEY",
+    "_TOKEN",
+    "_API_KEY",
+    "_PASSWORD",
+    "_PRIVATE_KEY",
+    "_AUTHKEY",
+    "_CREDENTIAL",
+    "_CREDENTIALS",
+)
+_PROXY_ENV_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+
+
+def _is_default_stripped_env(name: str, value: str = "") -> bool:
+    upper = name.upper()
+    if upper in _DEFAULT_STRIPPED_SECRET_ENV_NAMES:
+        return True
+    if upper.startswith("AWS_"):
+        return True
+    if upper in _PROXY_ENV_NAMES and "@" in value:
+        return True
+    return upper.endswith(_SECRET_ENV_SUFFIXES)
+
+
+def filter_safe_child_env(
+    base_env: dict[str, str] | os._Environ[str],
+    *,
+    pass_env: Sequence[str] = (),
+    never_pass: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Strip host credential/secret environment variables by default, forwarding only explicit `pass_env` keys.
+
+    Bot webhook signing secrets (`never_pass` + `_NEVER_PASSABLE_BOT_SECRETS`) are ALWAYS stripped
+    case-insensitively, even if listed in `pass_env`.
+    """
+    forbidden_upper = {s.upper() for s in (_NEVER_PASSABLE_BOT_SECRETS | never_pass)}
+    allowed_upper = {k.upper() for k in pass_env if k.upper() not in forbidden_upper}
+    filtered: dict[str, str] = {}
+    for k, v in base_env.items():
+        ku = k.upper()
+        if ku in forbidden_upper:
+            continue
+        if ku in allowed_upper or not _is_default_stripped_env(k, v):
+            filtered[k] = v
+    return filtered
 
 
 class _EmittableRuleResult(Protocol):
@@ -69,6 +176,7 @@ class OutputConfig:
     command: str | tuple[str, ...] | None = None
     cwd: Path | None = None
     env: dict[str, str] = field(default_factory=dict)
+    pass_env: tuple[str, ...] = ()
     url: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     payload: dict[str, object] | None = None
@@ -88,12 +196,17 @@ class OutputDeliveryResult:
     error: str | None = None
 
 
-def expand_env_vars(text: str) -> str:
-    """Expand `${VAR_NAME}` placeholders from `os.environ`, raising ValueError if unset."""
+def expand_env_vars(text: str, *, never_pass: frozenset[str] = frozenset()) -> str:
+    """Expand `${VAR_NAME}` placeholders from `os.environ`, rejecting unset or forbidden bot secret vars."""
+    forbidden_upper = {s.upper() for s in never_pass}
     missing: list[str] = []
+    forbidden_hit: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
         var_name = match.group(1)
+        if var_name.upper() in forbidden_upper:
+            forbidden_hit.append(var_name)
+            return match.group(0)
         val = os.environ.get(var_name)
         if val is None:
             missing.append(var_name)
@@ -101,9 +214,20 @@ def expand_env_vars(text: str) -> str:
         return val
 
     rendered = _ENV_VAR_RE.sub(_replace, text)
+    if forbidden_hit:
+        raise ValueError(
+            f"Forbidden secret environment variable(s) in child env: {', '.join(sorted(set(forbidden_hit)))}"
+        )
     if missing:
         raise ValueError(f"Unset environment variable(s): {', '.join(sorted(set(missing)))}")
     return rendered
+
+
+def extract_env_var_names(text: str | None) -> set[str]:
+    """Return all `${VAR_NAME}` identifiers referenced in `text`."""
+    if not text:
+        return set()
+    return set(_ENV_VAR_RE.findall(text))
 
 
 def _result_status(result: _EmittableRuleResult) -> str:
@@ -156,6 +280,7 @@ def build_event_payload(result: _EmittableRuleResult) -> dict[str, object]:
         "head_branch": ev.head_branch,
         "head_sha": ev.head_sha,
         "labels": list(ev.labels),
+        "added_label": ev.added_label,
         "review_state": ev.review_state,
         "check_name": ev.check_name,
         "check_status": ev.check_status,
@@ -175,13 +300,18 @@ def should_emit(when: OutputWhen, *, succeeded: bool) -> bool:
     return not succeeded
 
 
+def _single_pass_replace(text: str, tokens: dict[str, str]) -> str:
+    """Replace all known `{token}` keys in a single regex pass to prevent chained double-expansion."""
+    if not tokens:
+        return text
+    pattern = re.compile("|".join(re.escape(k) for k in tokens))
+    return pattern.sub(lambda m: tokens[m.group(0)], text)
+
+
 def _render_template_value(value: object, tokens: dict[str, str]) -> object:
     """Recursively substitute known `{token}` placeholders inside strings of a payload template."""
     if isinstance(value, str):
-        rendered = value
-        for token, replacement in tokens.items():
-            rendered = rendered.replace(token, replacement)
-        return rendered
+        return _single_pass_replace(value, tokens)
     if isinstance(value, list):
         return [_render_template_value(item, tokens) for item in value]
     if isinstance(value, dict):
@@ -236,14 +366,54 @@ def _build_webhook_body(output: OutputConfig, payload_data: dict[str, object]) -
             "{comment_url}": "" if payload_data["comment_url"] is None else str(payload_data["comment_url"]),
         }
         body_obj = _render_template_value(output.payload, tokens)
-    return json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+    return json.dumps(body_obj, ensure_ascii=False, default=str).encode("utf-8", errors="replace")
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse cross-origin redirects, HTTPS downgrades, or method-changing redirects on POST webhooks.
+
+    Constructs the 307/308 POST Request directly because CPython's `HTTPRedirectHandler.redirect_request`
+    does not preserve POST bodies across 307/308 redirects.
+    """
+
+    @override
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        del fp, msg, headers
+        if code not in (307, 308):
+            raise urllib.error.URLError(f"Refusing HTTP {code} redirect on POST webhook (only 307/308 allowed)")
+        orig = urllib.parse.urlsplit(req.full_url)
+        resolved_newurl = urllib.parse.urljoin(req.full_url, newurl)
+        dest = urllib.parse.urlsplit(resolved_newurl)
+        if dest.netloc.lower() != orig.netloc.lower():
+            raise urllib.error.URLError(f"Refusing cross-origin webhook redirect to {dest.netloc}")
+        if orig.scheme.lower() == "https" and dest.scheme.lower() != "https":
+            raise urllib.error.URLError("Refusing HTTPS-to-HTTP webhook redirect downgrade")
+        # Preserve method, body, and headers directly for same-origin 307/308 redirects.
+        new_headers = {k: v for k, v in req.header_items() if k.lower() != "host"}
+        return urllib.request.Request(
+            resolved_newurl,
+            data=req.data,
+            headers=new_headers,
+            origin_req_host=req.origin_req_host,
+            unverifiable=True,
+            method=req.get_method(),
+        )
 
 
 def _post_webhook_sync(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, str]:
     req_headers = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "peanuts-bot-github-pr"}
     req_headers.update(headers)
     req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_SameOriginRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
         status = int(resp.status)
         raw_resp = resp.read(1024)
         resp_body = raw_resp.decode("utf-8", errors="replace") if isinstance(raw_resp, bytes) else str(raw_resp)
@@ -279,7 +449,7 @@ async def _deliver_webhook(output: OutputConfig, event: dict[str, object]) -> Ou
             succeeded=False,
             error=f"HTTP {exc.code}: {exc.reason}",
         )
-    except (urllib.error.URLError, ValueError, OSError, TimeoutError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError, TimeoutError) as exc:
         return OutputDeliveryResult(
             output_name=output.name,
             output_type="webhook",
@@ -288,14 +458,102 @@ async def _deliver_webhook(output: OutputConfig, event: dict[str, object]) -> Ou
         )
 
 
-async def _deliver_command(output: OutputConfig, event: dict[str, object]) -> OutputDeliveryResult:
-    assert output.command is not None
-    payload_bytes = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
-
+def _signal_process_group(proc: asyncio.subprocess.Process, sig: int) -> None:
     try:
-        env = os.environ.copy()
+        if hasattr(os, "killpg") and proc.pid is not None:
+            os.killpg(proc.pid, sig)
+        elif sig == signal.SIGKILL:
+            proc.kill()
+        else:
+            proc.terminate()
+    except OSError:
+        try:
+            if sig == signal.SIGKILL:
+                proc.kill()
+            else:
+                proc.terminate()
+        except OSError:
+            pass
+
+
+class BoundedStreamBuffer:
+    """Memory-bounded head+tail stream accumulator (never exceeds `max_bytes` in RAM)."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max(2, max_bytes)
+        self._half = self._max_bytes // 2
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._dropped = 0
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if len(self._head) < self._half:
+            need = self._half - len(self._head)
+            self._head.extend(chunk[:need])
+            chunk = chunk[need:]
+        if chunk:
+            if len(chunk) >= self._half:
+                self._dropped += len(self._tail) + (len(chunk) - self._half)
+                self._tail = bytearray(chunk[-self._half :])
+            else:
+                self._tail.extend(chunk)
+                overflow = len(self._tail) - self._half
+                if overflow > 0:
+                    self._dropped += overflow
+                    del self._tail[:overflow]
+
+    def to_bytes(self) -> bytes:
+        if self._dropped > 0:
+            marker = f"\n... ({self._dropped} bytes truncated) ...\n".encode("ascii")
+            return bytes(self._head) + marker + bytes(self._tail)
+        return bytes(self._head) + bytes(self._tail)
+
+    def to_text(self) -> str:
+        return self.to_bytes().decode("utf-8", errors="replace")
+
+
+async def drain_stream_into(stream: asyncio.StreamReader | None, buf: BoundedStreamBuffer) -> None:
+    """Drain an async subprocess pipe into `buf` in fixed 16 KiB chunks."""
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(16_384)
+        if not chunk:
+            break
+        buf.feed(chunk)
+
+
+async def write_stdin_safely(proc: asyncio.subprocess.Process, payload: bytes | None) -> None:
+    if proc.stdin is None:
+        return
+    try:
+        if payload:
+            proc.stdin.write(payload)
+            await proc.stdin.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+
+async def _deliver_command(
+    output: OutputConfig,
+    event: dict[str, object],
+    *,
+    extra_stripped_env: frozenset[str] = frozenset(),
+) -> OutputDeliveryResult:
+    assert output.command is not None
+    try:
+        payload_bytes = (json.dumps(event, ensure_ascii=False, default=str) + "\n").encode("utf-8", errors="replace")
+        env = filter_safe_child_env(os.environ, pass_env=output.pass_env, never_pass=extra_stripped_env)
+        forbidden_child_secrets = _NEVER_PASSABLE_BOT_SECRETS | extra_stripped_env
         for k, v in output.env.items():
-            env[k] = expand_env_vars(v)
+            env[k] = expand_env_vars(v, never_pass=forbidden_child_secrets)
         cwd = str(output.cwd) if output.cwd is not None else None
 
         if isinstance(output.command, str):
@@ -306,6 +564,7 @@ async def _deliver_command(output: OutputConfig, event: dict[str, object]) -> Ou
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
         else:
             proc = await asyncio.create_subprocess_exec(
@@ -315,26 +574,67 @@ async def _deliver_command(output: OutputConfig, event: dict[str, object]) -> Ou
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
             )
 
+        out_buf = BoundedStreamBuffer(_MAX_CMD_OUTPUT_BYTES)
+        err_buf = BoundedStreamBuffer(_MAX_CMD_OUTPUT_BYTES)
+        stdin_task = asyncio.create_task(write_stdin_safely(proc, payload_bytes))
+        out_task = asyncio.create_task(drain_stream_into(proc.stdout, out_buf))
+        err_task = asyncio.create_task(drain_stream_into(proc.stderr, err_buf))
         try:
-            _out, raw_err = await asyncio.wait_for(
-                proc.communicate(input=payload_bytes),
-                timeout=output.timeout_seconds,
-            )
-        except TimeoutError:
-            proc.terminate()
+            # Wait on proc.wait() ONLY so pipe readers keep draining during SIGTERM grace.
+            await asyncio.wait_for(proc.wait(), timeout=output.timeout_seconds)
+            # MED-04: Bound post-exit pipe drain so detached grandchildren holding pipe FDs cannot hang forever.
             try:
-                await asyncio.wait_for(proc.communicate(), timeout=_KILL_GRACE_SECONDS)
+                await asyncio.wait_for(
+                    asyncio.gather(stdin_task, out_task, err_task, return_exceptions=True),
+                    timeout=5.0,
+                )
             except TimeoutError:
-                proc.kill()
-                await proc.communicate()
+                _signal_process_group(proc, signal.SIGKILL)
+                for t in (stdin_task, out_task, err_task):
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(stdin_task, out_task, err_task, return_exceptions=True)
+        except TimeoutError:
+            _signal_process_group(proc, signal.SIGTERM)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
+            except TimeoutError:
+                pass
+            # Always SIGKILL the process group after grace to eliminate surviving grandchildren.
+            _signal_process_group(proc, signal.SIGKILL)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                pass
+            for t in (stdin_task, out_task, err_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(stdin_task, out_task, err_task, return_exceptions=True)
             return OutputDeliveryResult(
                 output_name=output.name,
                 output_type="command",
                 succeeded=False,
                 error=f"Timed out after {output.timeout_seconds}s",
             )
+        except asyncio.CancelledError:
+            _signal_process_group(proc, signal.SIGTERM)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                pass
+            _signal_process_group(proc, signal.SIGKILL)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except TimeoutError:
+                pass
+            for t in (stdin_task, out_task, err_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(stdin_task, out_task, err_task, return_exceptions=True)
+            raise
 
         if proc.returncode == 0:
             return OutputDeliveryResult(
@@ -343,7 +643,7 @@ async def _deliver_command(output: OutputConfig, event: dict[str, object]) -> Ou
                 succeeded=True,
                 detail="rc=0",
             )
-        err_text = raw_err.decode("utf-8", errors="replace").strip()
+        err_text = err_buf.to_text().strip()
         return OutputDeliveryResult(
             output_name=output.name,
             output_type="command",
@@ -359,24 +659,25 @@ async def _deliver_command(output: OutputConfig, event: dict[str, object]) -> Ou
         )
 
 
-def _append_jsonl_sync(path: Path, line: str) -> None:
+def _append_jsonl_sync(path: Path, line_bytes: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "ab") as fh:
+        fh.write(line_bytes)
 
 
 async def _deliver_jsonl(output: OutputConfig, event: dict[str, object]) -> OutputDeliveryResult:
     assert output.path is not None
     try:
-        line = json.dumps(event, ensure_ascii=False) + "\n"
-        await asyncio.to_thread(_append_jsonl_sync, output.path, line)
+        line_bytes = (json.dumps(event, ensure_ascii=False, default=str) + "\n").encode("utf-8", errors="replace")
+        await asyncio.to_thread(_append_jsonl_sync, output.path, line_bytes)
         return OutputDeliveryResult(
             output_name=output.name,
             output_type="jsonl",
             succeeded=True,
             detail=str(output.path),
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return OutputDeliveryResult(
             output_name=output.name,
             output_type="jsonl",
@@ -390,6 +691,7 @@ async def dispatch_outputs(
     result: _EmittableRuleResult,
     *,
     logger: logging.Logger | None = None,
+    extra_stripped_env: frozenset[str] = frozenset(),
 ) -> list[OutputDeliveryResult]:
     """Deliver a rule handling result to all matching configured outputs."""
     if not outputs:
@@ -415,7 +717,7 @@ async def dispatch_outputs(
         if output.type == "webhook":
             delivery = await _deliver_webhook(output, event)
         elif output.type == "command":
-            delivery = await _deliver_command(output, event)
+            delivery = await _deliver_command(output, event, extra_stripped_env=extra_stripped_env)
         else:
             delivery = await _deliver_jsonl(output, event)
 

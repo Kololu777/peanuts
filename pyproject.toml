@@ -25,10 +25,22 @@ peanuts1 = "peanuts1.cli:main"
 peanuts2 = "peanuts2.cli:main"
 peanuts-bot-cron = "bots.cron.cli:main"
 peanuts-bot-github-pr = "bots.github_pr.cli:main"
-peanuts-tool-report-hook = "tools.report_hook.cli:main"
-peanuts-tool-dead-code = "tools.dead_code.cli:main"
-peanuts-tool-make-artifacts = "tools.make_artifacts.cli:main"
-peanuts-tool-report-skill = "tools.report_skill.cli:main"
+peanuts-hook-artifacts = "hooks.artifacts_hook.cli:main"
+peanuts-hook-report = "hooks.report_hook.cli:main"
+peanuts-skill-report = "skills.report_skill.cli:main"
+peanuts-skill-dead-code = "skills.dead_code.cli:main"
+peanuts-skill-gh-ci = "skills.gh_ci.cli:main"
+peanuts-skill-local-ci = "skills.local_ci.cli:main"
+peanuts-skill-sweeper = "skills.sweeper.cli:main"
+peanuts-sweeper = "skills.sweeper.cli:main"
+swep = "skills.sweeper.cli:main"
+peanuts-skill-tester = "skills.tester.cli:main"
+peanuts-tester = "skills.tester.cli:main"
+pter = "skills.tester.cli:main"
+# Backwards-compatible aliases
+peanuts-tool-report-hook = "hooks.report_hook.cli:main"
+peanuts-tool-dead-code = "skills.dead_code.cli:main"
+peanuts-tool-report-skill = "skills.report_skill.cli:main"
 
 [dependency-groups]
 dev = [
@@ -39,12 +51,16 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.0.0",
 ]
+docs = [
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.6.0",
+]
 
 [tool.hatch.build]
 artifacts = ["src/peanuts1/_web/**", "src/peanuts2/_web/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/tools", "src/skills"]
+packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/hooks", "src/skills"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
