@@ -633,8 +633,9 @@ def _cmd_run(
             or cfg.github.target_url_template is not None
             or cfg.github.post_pr_comment
             or cfg.github.pr_comment_include_failure_logs
+            or cfg.github.pr_comment_use_tester
             or cfg.github.pr_comment_marker != "peanuts-local-ci-summary"
-            or any(j.coverage_xml is not None for j in cfg.jobs)
+            or any(j.coverage_xml is not None or j.junit_xml is not None for j in cfg.jobs)
         ):
             raise LocalCIRunError(
                 "Security policy: --report-github, --comment-pr, coverage_xml, and custom [github] settings require "
