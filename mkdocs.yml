@@ -1,0 +1,100 @@
+site_name: Peanuts Docs
+site_description: Peanuts マルチエージェント・オーケストレーターおよび独立 Bot / Hook / Skill 群のガイド・設計書
+repo_name: Kololu777/peanuts
+repo_url: https://github.com/Kololu777/peanuts
+docs_dir: docs
+site_dir: site
+dev_addr: 127.0.0.1:8000
+
+theme:
+  name: material
+  language: ja
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.expand
+    - navigation.indexes
+    - navigation.top
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: light blue
+      toggle:
+        icon: material/brightness-4
+        name: ライトモードに切替
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: light blue
+      toggle:
+        icon: material/brightness-7
+        name: ダークモードに切替
+
+plugins:
+  - search:
+      lang:
+        - ja
+        - en
+
+hooks:
+  - docs/_mkdocs_hook.py
+
+markdown_extensions:
+  - tables
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - toc:
+      permalink: true
+
+nav:
+  - はじめに:
+      - Peanuts 概要: index.md
+      - 全体設計 (System Architecture): overview/architecture.md
+      - 連携ガイド (自動レポート化パイプライン): workflows/auto-report.md
+  - Orchestrator:
+      - ガイド: orchestrator/index.md
+      - 設計書: orchestrator/architecture.md
+  - Bots:
+      - Bots ガイド (共通仕様): bots/index.md
+      - Cron Bot:
+          - ガイド: bots/cron/index.md
+          - 設計書: bots/cron/architecture.md
+      - GitHub PR Bot:
+          - ガイド: bots/github-pr/index.md
+          - 設計書: bots/github-pr/architecture.md
+  - Hooks:
+      - Hooks ガイド: hooks/index.md
+      - Artifacts Hook: hooks/artifacts-hook/index.md
+      - Report Hook:
+          - ガイド: hooks/report-hook/index.md
+          - 設計書: hooks/report-hook/architecture.md
+  - Skills:
+      - Skills ガイド: skills/index.md
+      - Report Skill:
+          - ガイド: skills/report-skill/index.md
+          - 設計書: skills/report-skill/architecture.md
+      - Dead Code:
+          - ガイド: skills/dead-code/index.md
+          - 設計書: skills/dead-code/architecture.md
+      - GH CI Check:
+          - ガイド: skills/gh-ci/index.md
+          - 設計書: skills/gh-ci/architecture.md
+      - Local / Self-Hosted CI:
+          - ガイド: skills/local-ci/index.md
+          - 設計書: skills/local-ci/architecture.md

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -12,8 +13,8 @@ from bots.github_pr.events import COMMAND_PLACEHOLDER_TOKENS, SUPPORTED_GITHUB_E
 from bots.github_pr.outputs import OutputConfig, OutputType, OutputWhen
 
 ConcurrencyPolicy = Literal["per_pr_queue", "per_pr_skip", "allow"]
-RelaySignaturePolicy = Literal["if_raw", "required", "disabled"]
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _VALID_AUTHOR_ASSOCIATIONS = frozenset(
     {
@@ -38,22 +39,21 @@ _VALID_TOP_KEYS = frozenset(
         "allowed_author_associations",
         "ignore_forks",
         "server",
-        "relay",
         "outputs",
         "rules",
     }
 )
-_VALID_SERVER_KEYS = frozenset({"enabled", "host", "port", "path", "health_path", "secret", "max_body_bytes"})
-_VALID_RELAY_KEYS = frozenset(
+_VALID_SERVER_KEYS = frozenset(
     {
         "enabled",
-        "url",
+        "host",
+        "port",
+        "path",
+        "health_path",
         "secret",
-        "verify_signature",
-        "headers",
-        "reconnect_initial_seconds",
-        "reconnect_max_seconds",
-        "read_timeout_seconds",
+        "allow_unsigned",
+        "max_body_bytes",
+        "max_concurrent_connections",
     }
 )
 _VALID_RULE_KEYS = frozenset(
@@ -78,7 +78,9 @@ _VALID_RULE_KEYS = frozenset(
         "command",
         "cwd",
         "env",
+        "pass_env",
         "timeout_seconds",
+        "kill_grace_seconds",
         "concurrency",
         "pass_event_stdin",
         "outputs",
@@ -88,19 +90,245 @@ _VALID_RULE_KEYS = frozenset(
 _VALID_OUTPUT_TYPES: frozenset[str] = frozenset({"command", "webhook", "jsonl"})
 _VALID_OUTPUT_WHEN: frozenset[str] = frozenset({"always", "on_success", "on_failure"})
 _OUTPUT_KEYS_BY_TYPE: dict[OutputType, frozenset[str]] = {
-    "command": frozenset({"name", "type", "when", "command", "cwd", "env", "timeout_seconds"}),
+    "command": frozenset({"name", "type", "when", "command", "cwd", "env", "pass_env", "timeout_seconds"}),
     "webhook": frozenset({"name", "type", "when", "url", "headers", "payload", "timeout_seconds"}),
     "jsonl": frozenset({"name", "type", "when", "path"}),
 }
 _RULE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PYTHON_BIN_RE = re.compile(r"^(?:python|pypy)(?:\d+(?:\.\d+)*)?$")
+_SHELL_BINARIES = frozenset(
+    {"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "pwsh", "powershell", "cmd"}
+)
+_INTERPRETER_BINARIES = frozenset(
+    {"node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "awk", "gawk", "osascript"}
+)
+_REMOTE_SHELL_BINARIES = frozenset({"ssh", "slogin", "mosh", "rsh"})
+_COMMAND_WRAPPER_BINARIES = frozenset(
+    {
+        "env",
+        "timeout",
+        "nice",
+        "ionice",
+        "flock",
+        "nohup",
+        "stdbuf",
+        "sudo",
+        "su",
+        "doas",
+        "xargs",
+        "setsid",
+        "chroot",
+        "taskset",
+        "time",
+        "watch",
+        "strace",
+        "ltrace",
+        "exec",
+    }
+)
+
+
+def _exe_basename(token: str) -> str:
+    return Path(token).name.lower().removesuffix(".exe")
+
+
+def _is_shell_or_interpreter(exe_name: str) -> tuple[bool, bool]:
+    is_shell = exe_name in _SHELL_BINARIES
+    is_interp = bool(_PYTHON_BIN_RE.match(exe_name)) or exe_name in _INTERPRETER_BINARIES
+    return is_shell, is_interp
 
 
 class ConfigError(ValueError):
     """Raised when a GitHub PR bot TOML configuration file is invalid."""
 
 
+def validate_array_command_placeholders(parts: Sequence[str], *, label: str) -> None:
+    """Reject event placeholders where an array command invokes a shell/interpreter `-c`, wrapper, or `ssh` (F-10 / HIGH-01)."""
+    if not parts:
+        return
+    found_exe = sorted(tok for tok in COMMAND_PLACEHOLDER_TOKENS if tok in parts[0])
+    if found_exe:
+        raise ConfigError(f"{label}: 'command[0]' executable path must not contain event placeholder(s) {found_exe}")
+
+    # HIGH-01: Unwrap leading generic wrappers (`env`, `timeout`, `nice`, `flock`, `sudo`, `xargs`, etc.)
+    # and reject placeholders in any wrapper-invoked target executable, `env -S` split string, remote shell,
+    # or shell/interpreter inline code argument (even after multi-token flags like `bash -euo pipefail -c`).
+    used_wrapper = False
+    idx = 0
+    while idx < len(parts):
+        exe_name = _exe_basename(parts[idx])
+        if exe_name == "env":
+            used_wrapper = True
+            idx += 1
+            while idx < len(parts):
+                tok = parts[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in ("-S", "--split-string"):
+                    if idx + 1 < len(parts):
+                        found_split = sorted(p for p in COMMAND_PLACEHOLDER_TOKENS if p in parts[idx + 1])
+                        if found_split:
+                            raise ConfigError(
+                                f"{label}: 'env -S' split string must not contain event placeholder(s) {found_split}"
+                            )
+                        idx += 2
+                        continue
+                if tok.startswith("--split-string="):
+                    found_split = sorted(p for p in COMMAND_PLACEHOLDER_TOKENS if p in tok.split("=", 1)[1])
+                    if found_split:
+                        raise ConfigError(
+                            f"{label}: 'env --split-string' must not contain event placeholder(s) {found_split}"
+                        )
+                    idx += 1
+                    continue
+                if tok.startswith("-") or "=" in tok:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if exe_name in _COMMAND_WRAPPER_BINARIES:
+            used_wrapper = True
+            # For generic wrappers (`timeout 10 bash -c ...`, `sudo -u ci ...`, `xargs sh -c ...`),
+            # reject placeholders anywhere if a shell/interpreter/remote shell appears in the command,
+            # or if the wrapper itself spawns a shell (`watch`, `su`, `xargs`).
+            if exe_name in ("watch", "su", "xargs"):
+                found_wrap = sorted({p for arg in parts[idx + 1 :] for p in COMMAND_PLACEHOLDER_TOKENS if p in arg})
+                if found_wrap:
+                    raise ConfigError(
+                        f"{label}: wrapper command ({exe_name!r}) must not interpolate event placeholder(s) "
+                        f"{found_wrap}; read GITHUB_PR_* env vars or stdin JSON instead"
+                    )
+            idx += 1
+            # Advance past wrapper flags (and 1-token duration/priority/lock arguments) to find nested binary.
+            while idx < len(parts):
+                tok = parts[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                # Look ahead: if current token is a pure number/duration (e.g., `timeout 10`, `nice 5`)
+                # or a lockfile path before an executable, keep advancing only if a later shell/remote/wrapper exists.
+                if exe_name == "timeout" and re.match(r"^\d+(?:\.\d+)?[smhd]?$", tok):
+                    idx += 1
+                    continue
+                if exe_name in ("nice", "ionice", "taskset") and re.match(r"^[0-9a-fx,+-]+$", tok.lower()):
+                    idx += 1
+                    continue
+                break
+            continue
+        break
+
+    # Check if ANY token after a wrapper is a shell, interpreter, or remote shell (handles arbitrary wrapper flags
+    # like `flock /tmp/l bash -c ...` or `sudo -u runner python3 -c ...`).
+    if used_wrapper:
+        if idx < len(parts):
+            found_nested_exe = sorted(tok for tok in COMMAND_PLACEHOLDER_TOKENS if tok in parts[idx])
+            if found_nested_exe:
+                raise ConfigError(
+                    f"{label}: wrapped executable token must not contain event placeholder(s) {found_nested_exe}"
+                )
+        for scan_i in range(idx, len(parts)):
+            scan_exe = _exe_basename(parts[scan_i])
+            s_shell, s_interp = _is_shell_or_interpreter(scan_exe)
+            s_remote = (
+                scan_exe in _REMOTE_SHELL_BINARIES
+                or (scan_exe == "gcloud" and "ssh" in [p.lower() for p in parts[scan_i + 1 : scan_i + 5]])
+                or (scan_exe == "tailscale" and scan_i + 1 < len(parts) and parts[scan_i + 1].lower() == "ssh")
+            )
+            if s_shell or s_interp or s_remote:
+                found_all = sorted({tok for arg in parts[scan_i:] for tok in COMMAND_PLACEHOLDER_TOKENS if tok in arg})
+                if found_all:
+                    raise ConfigError(
+                        f"{label}: wrapped {scan_exe!r} command must not interpolate event placeholder(s) "
+                        f"{found_all}; read GITHUB_PR_* env vars or stdin JSON instead"
+                    )
+                return
+
+    if idx >= len(parts):
+        return
+
+    target_exe = _exe_basename(parts[idx])
+    rest = parts[idx + 1 :]
+
+    is_remote_shell = (
+        target_exe in _REMOTE_SHELL_BINARIES
+        or (target_exe == "gcloud" and "ssh" in [p.lower() for p in rest[:4]])
+        or (target_exe == "tailscale" and bool(rest) and rest[0].lower() == "ssh")
+    )
+    if is_remote_shell:
+        found_remote = sorted({tok for arg in rest for tok in COMMAND_PLACEHOLDER_TOKENS if tok in arg})
+        if found_remote:
+            raise ConfigError(
+                f"{label}: remote shell command ({target_exe!r}) concatenates arguments on the remote shell and "
+                f"must not interpolate event placeholder(s) {found_remote}; pass stdin JSON instead"
+            )
+        return
+
+    is_shell, is_interp = _is_shell_or_interpreter(target_exe)
+    if not (is_shell or is_interp):
+        return
+
+    # Scan options without being fooled by option-taking flags (`bash -euo pipefail -c ...`, `python3 -W ignore -c ...`).
+    _SHELL_OPTS_WITH_ARG = frozenset({"-o", "+o", "-O", "+O"})
+    _INTERP_OPTS_WITH_ARG = frozenset({"-w", "-x", "-m", "-q", "-r", "--require", "--import", "--loader"})
+    j = 0
+    while j < len(rest):
+        arg = rest[j]
+        low = arg.lower()
+        if arg == "--":
+            break
+        code_arg: str | None = None
+        if low in ("-c", "-e", "--eval", "--command", "-command", "/c", "/k"):
+            if j + 1 < len(rest):
+                code_arg = rest[j + 1]
+        elif low.startswith(("--eval=", "--command=")):
+            code_arg = arg.split("=", 1)[1]
+        elif is_shell and (arg.startswith("-") or arg.startswith("+")) and not arg.startswith("--") and len(arg) > 1:
+            # Check bundled shell flags like `-lc`, `-ic`, `-xc`, `-euoc`, or attached `-cecho {pr_title}`
+            c_pos = arg.find("c", 1) if arg.startswith("-") else -1
+            if c_pos != -1:
+                suffix = arg[c_pos + 1 :]
+                if suffix:
+                    code_arg = suffix
+                elif j + 1 < len(rest):
+                    code_arg = rest[j + 1]
+            elif arg in _SHELL_OPTS_WITH_ARG or (arg.startswith("-") and arg.endswith(("o", "O"))):
+                # e.g., `bash -euo pipefail -c ...` -> skip `pipefail` option value and keep scanning!
+                j += 2
+                continue
+        elif is_interp and low in _INTERP_OPTS_WITH_ARG:
+            # e.g., `python3 -W ignore -c ...` -> skip `ignore` option value and keep scanning!
+            j += 2
+            continue
+        elif not arg.startswith("-"):
+            # Reached script file path (e.g., `python script.py {pr_title}`) -> subsequent args are argv data, not code.
+            break
+
+        if code_arg is not None:
+            found_code = sorted(tok for tok in COMMAND_PLACEHOLDER_TOKENS if tok in code_arg)
+            if found_code:
+                raise ConfigError(
+                    f"{label}: {target_exe!r} inline code argument must not contain event placeholder(s) {found_code} "
+                    "(code injection risk); pass '{...}' as a separate positional argv after the code string "
+                    "or read GITHUB_PR_* env vars / stdin JSON"
+                )
+            return
+        j += 1
+
+
 def _is_positive_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+        and value == value  # reject NaN
+        and value != float("inf")
+    )
 
 
 def _is_non_negative_int(value: object) -> bool:
@@ -128,7 +356,7 @@ def _parse_command_field(
             if found:
                 raise ConfigError(
                     f"{label}: shell string 'command' must not contain event placeholder(s) {found} "
-                    "(shell injection risk); use array syntax e.g. command = ['cmd', '{pr_title}'] "
+                    "(shell injection risk); use array syntax e.g. command = ['cmd', '--', '{pr_title}'] "
                     "or read GITHUB_PR_* env vars / stdin JSON instead"
                 )
         return raw_command
@@ -142,6 +370,8 @@ def _parse_command_field(
             raise ConfigError(f"{label}: 'command' list must be a non-empty list of strings")
         if not parts[0].strip():
             raise ConfigError(f"{label}: 'command[0]' cannot be empty")
+        if disallow_shell_placeholders:
+            validate_array_command_placeholders(parts, label=label)
         return tuple(parts)
     raise ConfigError(f"{label}: 'command' must be a string or list of strings")
 
@@ -234,6 +464,10 @@ def _parse_outputs(raw_outputs: object, *, base_dir: Path | None, owner_label: s
                     raise ConfigError(f"{label}: 'cwd' must be a non-empty string")
                 cwd = _resolve_path(raw_cwd, base_dir)
             env = _parse_str_table(entry.get("env", {}), label=label, field_name="env")
+            pass_env = _parse_str_list(entry.get("pass_env", []), label=label, field_name="pass_env")
+            for ev_var in pass_env:
+                if not _ENV_NAME_RE.match(ev_var):
+                    raise ConfigError(f"{label}: invalid pass_env variable name {ev_var!r}")
             raw_timeout = entry.get("timeout_seconds", 30.0)
             if not _is_positive_number(raw_timeout):
                 raise ConfigError(f"{label}: 'timeout_seconds' must be a positive number")
@@ -246,6 +480,7 @@ def _parse_outputs(raw_outputs: object, *, base_dir: Path | None, owner_label: s
                     command=command,
                     cwd=cwd,
                     env=env,
+                    pass_env=pass_env,
                     timeout_seconds=float(raw_timeout),
                 )
             )
@@ -304,21 +539,9 @@ class ServerConfig:
     path: str = "/webhook"
     health_path: str = "/healthz"
     secret: str | None = None
+    allow_unsigned: bool = False
     max_body_bytes: int = 5_242_880
-
-
-@dataclass(frozen=True)
-class RelayConfig:
-    """Configuration for the outbound SSE webhook relay subscriber (e.g. smee.io)."""
-
-    enabled: bool = True
-    url: str = ""
-    secret: str | None = None
-    verify_signature: RelaySignaturePolicy = "if_raw"
-    headers: dict[str, str] = field(default_factory=dict)
-    reconnect_initial_seconds: float = 1.0
-    reconnect_max_seconds: float = 60.0
-    read_timeout_seconds: float | None = None
+    max_concurrent_connections: int = 64
 
 
 @dataclass(frozen=True)
@@ -333,7 +556,7 @@ class RuleConfig:
     head_branches: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     ignore_drafts: bool = False
-    ignore_forks: bool = False
+    ignore_forks: bool | None = None
     authors: tuple[str, ...] = ()
     ignore_authors: tuple[str, ...] = ()
     senders: tuple[str, ...] = ()
@@ -345,7 +568,9 @@ class RuleConfig:
     command: str | tuple[str, ...] | None = None
     cwd: Path | None = None
     env: dict[str, str] = field(default_factory=dict)
-    timeout_seconds: float | None = None
+    pass_env: tuple[str, ...] = ()
+    timeout_seconds: float | None = 300.0
+    kill_grace_seconds: float = 30.0
     concurrency: ConcurrencyPolicy = "per_pr_queue"
     pass_event_stdin: bool = True
     outputs: tuple[OutputConfig, ...] = ()
@@ -354,25 +579,24 @@ class RuleConfig:
 
 @dataclass(frozen=True)
 class GitHubPRBotConfig:
-    """Top-level configuration for the GitHub PR subscriber bot."""
+    """Top-level configuration for the GitHub PR subscriber bot (direct HTTP webhook only)."""
 
     rules: tuple[RuleConfig, ...]
     server: ServerConfig | None = None
-    relay: RelayConfig | None = None
     outputs: tuple[OutputConfig, ...] = ()
     state_file: Path | None = None
     required_checks: dict[str, tuple[str, ...]] = field(default_factory=dict)
     allowed_authors: tuple[str, ...] = ()
     allowed_senders: tuple[str, ...] = ()
     allowed_author_associations: tuple[str, ...] = ()
-    ignore_forks: bool = False
+    ignore_forks: bool | None = None
     log_level: str = "INFO"
     dedup_cache_size: int = 1000
     source_path: Path | None = None
 
     @property
     def has_active_subscriber(self) -> bool:
-        return (self.server is not None and self.server.enabled) or (self.relay is not None and self.relay.enabled)
+        return self.server is not None and self.server.enabled
 
 
 def _parse_server(raw: object) -> ServerConfig:
@@ -410,9 +634,17 @@ def _parse_server(raw: object) -> ServerConfig:
             raise ConfigError("[server].secret must be a non-empty string")
         secret = raw_secret.strip()
 
+    raw_allow_unsigned = raw.get("allow_unsigned", False)
+    if not isinstance(raw_allow_unsigned, bool):
+        raise ConfigError("[server].allow_unsigned must be a boolean")
+
     raw_max_body = raw.get("max_body_bytes", 5_242_880)
     if not isinstance(raw_max_body, int) or isinstance(raw_max_body, bool) or raw_max_body <= 0:
         raise ConfigError("[server].max_body_bytes must be a positive integer")
+
+    raw_max_conn = raw.get("max_concurrent_connections", 64)
+    if not isinstance(raw_max_conn, int) or isinstance(raw_max_conn, bool) or raw_max_conn <= 0:
+        raise ConfigError("[server].max_concurrent_connections must be a positive integer")
 
     return ServerConfig(
         enabled=raw_enabled,
@@ -421,76 +653,9 @@ def _parse_server(raw: object) -> ServerConfig:
         path=raw_path,
         health_path=raw_health_path,
         secret=secret,
+        allow_unsigned=raw_allow_unsigned,
         max_body_bytes=raw_max_body,
-    )
-
-
-def _parse_relay(raw: object) -> RelayConfig:
-    if not isinstance(raw, dict):
-        raise ConfigError("'relay' must be a table ([relay])")
-    unknown = set(raw.keys()) - _VALID_RELAY_KEYS
-    if unknown:
-        raise ConfigError(f"[relay] has unknown keys: {sorted(unknown)}")
-
-    raw_enabled = raw.get("enabled", True)
-    if not isinstance(raw_enabled, bool):
-        raise ConfigError("[relay].enabled must be a boolean")
-
-    raw_url = raw.get("url", "")
-    if not isinstance(raw_url, str):
-        raise ConfigError("[relay].url must be a string")
-    url = raw_url.strip()
-    if raw_enabled:
-        if not url:
-            raise ConfigError("[relay].url is required when [relay].enabled is true")
-        if not (url.startswith("http://") or url.startswith("https://") or "${" in url):
-            raise ConfigError("[relay].url must start with http:// or https:// (or use ${ENV_VAR})")
-
-    raw_secret = raw.get("secret")
-    secret: str | None = None
-    if raw_secret is not None:
-        if not isinstance(raw_secret, str) or not raw_secret.strip():
-            raise ConfigError("[relay].secret must be a non-empty string")
-        secret = raw_secret.strip()
-
-    raw_verify = raw.get("verify_signature", "if_raw")
-    if raw_verify not in ("if_raw", "required", "disabled"):
-        raise ConfigError(f"[relay].verify_signature must be 'if_raw', 'required', or 'disabled', got {raw_verify!r}")
-    verify_signature: RelaySignaturePolicy = (
-        "if_raw" if raw_verify == "if_raw" else ("required" if raw_verify == "required" else "disabled")
-    )
-
-    headers = _parse_str_table(raw.get("headers", {}), label="[relay]", field_name="headers")
-
-    raw_initial = raw.get("reconnect_initial_seconds", 1.0)
-    if not _is_positive_number(raw_initial):
-        raise ConfigError("[relay].reconnect_initial_seconds must be a positive number")
-    assert isinstance(raw_initial, (int, float))
-
-    raw_max = raw.get("reconnect_max_seconds", 60.0)
-    if not _is_positive_number(raw_max):
-        raise ConfigError("[relay].reconnect_max_seconds must be a positive number")
-    assert isinstance(raw_max, (int, float))
-    if float(raw_max) < float(raw_initial):
-        raise ConfigError("[relay].reconnect_max_seconds must be >= reconnect_initial_seconds")
-
-    raw_read_timeout = raw.get("read_timeout_seconds")
-    read_timeout: float | None = None
-    if raw_read_timeout is not None:
-        if not _is_positive_number(raw_read_timeout):
-            raise ConfigError("[relay].read_timeout_seconds must be a positive number")
-        assert isinstance(raw_read_timeout, (int, float))
-        read_timeout = float(raw_read_timeout)
-
-    return RelayConfig(
-        enabled=raw_enabled,
-        url=url,
-        secret=secret,
-        verify_signature=verify_signature,
-        headers=headers,
-        reconnect_initial_seconds=float(raw_initial),
-        reconnect_max_seconds=float(raw_max),
-        read_timeout_seconds=read_timeout,
+        max_concurrent_connections=raw_max_conn,
     )
 
 
@@ -509,6 +674,11 @@ def parse_config_dict(
     source_path: Path | None = None,
 ) -> GitHubPRBotConfig:
     """Validate a raw parsed TOML dictionary into a `GitHubPRBotConfig`."""
+    if "relay" in data:
+        raise ConfigError(
+            "[relay] (SSE relay) has been removed for security reasons; use [server] with HMAC-SHA256 "
+            "(and `gh webhook forward`, Tailscale Funnel, or Cloudflare Tunnel for NAT traversal)."
+        )
     unknown_top = set(data.keys()) - _VALID_TOP_KEYS
     if unknown_top:
         raise ConfigError(f"Unknown top-level config keys: {sorted(unknown_top)}")
@@ -557,12 +727,14 @@ def parse_config_dict(
         label="config",
         field_name="allowed_author_associations",
     )
-    raw_global_ignore_forks = data.get("ignore_forks", False)
-    if not isinstance(raw_global_ignore_forks, bool):
-        raise ConfigError("'ignore_forks' must be a boolean")
+    raw_global_ignore_forks: bool | None = None
+    if "ignore_forks" in data:
+        val_gif = data["ignore_forks"]
+        if not isinstance(val_gif, bool):
+            raise ConfigError("'ignore_forks' must be a boolean")
+        raw_global_ignore_forks = val_gif
 
     server = _parse_server(data["server"]) if "server" in data else None
-    relay = _parse_relay(data["relay"]) if "relay" in data else None
     default_outputs = _parse_outputs(data.get("outputs", []), base_dir=base_dir, owner_label="config")
 
     raw_rules = data.get("rules", [])
@@ -612,9 +784,12 @@ def parse_config_dict(
         if not isinstance(raw_ignore_drafts, bool):
             raise ConfigError(f"{rule_label}: 'ignore_drafts' must be a boolean")
 
-        raw_ignore_forks = entry.get("ignore_forks", False)
-        if not isinstance(raw_ignore_forks, bool):
-            raise ConfigError(f"{rule_label}: 'ignore_forks' must be a boolean")
+        raw_ignore_forks: bool | None = None
+        if "ignore_forks" in entry:
+            val_if = entry["ignore_forks"]
+            if not isinstance(val_if, bool):
+                raise ConfigError(f"{rule_label}: 'ignore_forks' must be a boolean")
+            raw_ignore_forks = val_if
 
         authors = _parse_str_list(entry.get("authors", []), label=rule_label, field_name="authors", lowercase=True)
         ignore_authors = _parse_str_list(
@@ -650,14 +825,24 @@ def parse_config_dict(
             cwd = _resolve_path(raw_cwd, base_dir)
 
         env = _parse_str_table(entry.get("env", {}), label=rule_label, field_name="env")
+        pass_env = _parse_str_list(entry.get("pass_env", []), label=rule_label, field_name="pass_env")
+        for ev_var in pass_env:
+            if not _ENV_NAME_RE.match(ev_var):
+                raise ConfigError(f"{rule_label}: invalid pass_env variable name {ev_var!r}")
 
-        raw_timeout = entry.get("timeout_seconds")
+        raw_timeout = entry.get("timeout_seconds", 300.0)
         timeout_seconds: float | None = None
         if raw_timeout is not None:
             if not _is_positive_number(raw_timeout):
                 raise ConfigError(f"{rule_label}: 'timeout_seconds' must be a positive number")
             assert isinstance(raw_timeout, (int, float))
             timeout_seconds = float(raw_timeout)
+
+        raw_kill_grace = entry.get("kill_grace_seconds", 30.0)
+        if not _is_positive_number(raw_kill_grace):
+            raise ConfigError(f"{rule_label}: 'kill_grace_seconds' must be a positive number")
+        assert isinstance(raw_kill_grace, (int, float))
+        kill_grace_seconds = float(raw_kill_grace)
 
         raw_concurrency = entry.get("concurrency", "per_pr_queue")
         if raw_concurrency not in ("per_pr_queue", "per_pr_skip", "allow"):
@@ -702,7 +887,9 @@ def parse_config_dict(
                 command=command,
                 cwd=cwd,
                 env=env,
+                pass_env=pass_env,
                 timeout_seconds=timeout_seconds,
+                kill_grace_seconds=kill_grace_seconds,
                 concurrency=concurrency,
                 pass_event_stdin=raw_pass_stdin,
                 outputs=rule_outputs,
@@ -713,7 +900,6 @@ def parse_config_dict(
     cfg = GitHubPRBotConfig(
         rules=tuple(rules),
         server=server,
-        relay=relay,
         outputs=default_outputs,
         state_file=state_file,
         required_checks=required_checks,
@@ -726,7 +912,31 @@ def parse_config_dict(
         source_path=source_path,
     )
     if not cfg.has_active_subscriber:
-        raise ConfigError("At least one subscriber ([server] or [relay]) must be configured and enabled")
+        raise ConfigError("[server] must be configured and enabled (SSE [relay] is disabled)")
+
+    assert cfg.server is not None
+    if cfg.server.host.lower() not in _LOOPBACK_HOSTS and cfg.server.secret is None:
+        raise ConfigError(
+            f"[server].secret is required when binding non-loopback host {cfg.server.host!r} "
+            "(allow_unsigned is only permitted on loopback hosts)"
+        )
+    # GITHUB_PR-06: Always require [server].secret by default (even for loopback jsonl/state_file/webhook
+    # deployments) unless `allow_unsigned = true` is explicitly opted into on loopback.
+    if cfg.server.secret is None and not cfg.server.allow_unsigned:
+        raise ConfigError(
+            "[server].secret is required (set secret = '${GITHUB_WEBHOOK_SECRET}' or explicitly opt in with "
+            "allow_unsigned = true on loopback for local routing-only testing)"
+        )
+    has_any_command = (
+        any(r.enabled and r.command is not None for r in cfg.rules)
+        or any(o.type == "command" for o in cfg.outputs)
+        or any(r.enabled and any(o.type == "command" for o in r.outputs) for r in cfg.rules)
+    )
+    if cfg.server.allow_unsigned and has_any_command:
+        raise ConfigError(
+            "[server].allow_unsigned = true is prohibited when any rule or output executes a host command; "
+            "configure [server].secret = '${GITHUB_WEBHOOK_SECRET}' instead"
+        )
     return cfg
 
 

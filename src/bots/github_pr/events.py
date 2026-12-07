@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-EventSource = Literal["webhook", "relay", "replay"]
+EventSource = Literal["webhook", "replay"]
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 SUPPORTED_GITHUB_EVENTS: frozenset[str] = frozenset(
     {
@@ -53,16 +55,16 @@ COMMAND_PLACEHOLDER_TOKENS: frozenset[str] = frozenset(
 
 def verify_github_signature(secret: str, raw_body: bytes, signature_header: str | None) -> bool:
     """Verify GitHub's `X-Hub-Signature-256` HMAC-SHA256 header in constant time."""
-    if not signature_header:
+    if not secret or not secret.strip() or not signature_header:
         return False
     prefix = "sha256="
     if not signature_header.startswith(prefix):
         return False
     provided = signature_header[len(prefix) :].strip().lower()
-    if len(provided) != 64:
+    if not _HEX64_RE.match(provided):
         return False
     expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, provided)
+    return hmac.compare_digest(expected.encode("ascii"), provided.encode("ascii"))
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -140,6 +142,11 @@ class PullRequestEvent:
     comment_body: str | None = None
     comment_url: str | None = None
     comment_path: str | None = None
+    github_updated_at: str | None = None
+    check_run_id: int | None = None
+    check_suite_id: int | None = None
+    before_sha: str = ""
+    added_label: str | None = None
 
     @property
     def is_merged_event(self) -> bool:
@@ -169,6 +176,8 @@ class PullRequestEvent:
             "head_branch": self.head_branch,
             "head_sha": self.head_sha,
             "labels": list(self.labels),
+            "added_label": self.added_label,
+            "before_sha": self.before_sha,
             "review_state": self.review_state,
             "check_name": self.check_name,
             "check_status": self.check_status,
@@ -176,6 +185,9 @@ class PullRequestEvent:
             "comment_body": self.comment_body,
             "comment_url": self.comment_url,
             "comment_path": self.comment_path,
+            "github_updated_at": self.github_updated_at,
+            "check_run_id": self.check_run_id,
+            "check_suite_id": self.check_suite_id,
         }
 
 
@@ -241,6 +253,14 @@ def normalize_github_event(
         if not pr:
             return []
         fields = _extract_pr_fields(pr)
+        gh_updated = _as_str(pr.get("updated_at")) or _as_str(pr.get("created_at")) or None
+        before_sha = _as_str(payload.get("before"))
+        added_label: str | None = None
+        if action == "labeled":
+            lbl_obj = _as_dict(payload.get("label"))
+            lbl_name = _as_str(lbl_obj.get("name")).strip()
+            if lbl_name:
+                added_label = lbl_name
         return [
             PullRequestEvent(
                 delivery_id=delivery_id,
@@ -265,6 +285,9 @@ def normalize_github_event(
                 head_branch=str(fields["head_branch"]),
                 head_sha=str(fields["head_sha"]),
                 labels=fields["labels"] if isinstance(fields["labels"], tuple) else (),
+                github_updated_at=gh_updated,
+                before_sha=before_sha,
+                added_label=added_label,
             )
         ]
 
@@ -277,9 +300,7 @@ def normalize_github_event(
         review_state_raw = _as_str(review.get("state")).lower()
         review_body = _as_str(review.get("body"))
         review_url = _as_str(review.get("html_url"))
-        review_assoc = _as_str(review.get("author_association")).upper() or (
-            fields["author_association"] if isinstance(fields["author_association"], str) else None
-        )
+        review_assoc = _as_str(review.get("author_association")).upper() or None
         return [
             PullRequestEvent(
                 delivery_id=delivery_id,
@@ -314,9 +335,7 @@ def normalize_github_event(
         if not pr:
             return []
         fields = _extract_pr_fields(pr)
-        comment_assoc = _as_str(comment.get("author_association")).upper() or (
-            fields["author_association"] if isinstance(fields["author_association"], str) else None
-        )
+        comment_assoc = _as_str(comment.get("author_association")).upper() or None
         return [
             PullRequestEvent(
                 delivery_id=delivery_id,
@@ -389,6 +408,8 @@ def normalize_github_event(
         check_conclusion_val = None if state_val == "pending" else state_val
         branches = _as_list(payload.get("branches"))
         first_branch = _as_str(_as_dict(branches[0]).get("name")) if branches else ""
+        status_ts = _as_str(payload.get("updated_at")) or _as_str(payload.get("created_at")) or None
+        status_id = _as_int(payload.get("id"))
         return [
             PullRequestEvent(
                 delivery_id=delivery_id,
@@ -406,6 +427,8 @@ def normalize_github_event(
                 check_conclusion=check_conclusion_val,
                 comment_body=_as_str(payload.get("description")) or None,
                 comment_url=_as_str(payload.get("target_url")) or None,
+                github_updated_at=status_ts,
+                check_run_id=status_id,
             )
         ]
 
@@ -423,6 +446,15 @@ def normalize_github_event(
     check_url = _as_str(check_obj.get("html_url")) or None
     default_head_sha = _as_str(check_obj.get("head_sha"))
     default_head_branch = _as_str(check_obj.get("head_branch"))
+    check_ts = (
+        _as_str(check_obj.get("completed_at"))
+        or _as_str(check_obj.get("updated_at"))
+        or _as_str(check_obj.get("started_at"))
+        or _as_str(check_obj.get("created_at"))
+        or None
+    )
+    check_id = _as_int(check_obj.get("id"))
+    suite_id = _as_int(_as_dict(check_obj.get("check_suite")).get("id")) if event_name == "check_run" else check_id
     repo_html_url = _as_str(repo_dict.get("html_url")).rstrip("/")
 
     events: list[PullRequestEvent] = []
@@ -455,11 +487,14 @@ def normalize_github_event(
                 sender=sender,
                 base_branch=_as_str(base.get("ref")),
                 head_branch=_as_str(head.get("ref")) or default_head_branch,
-                head_sha=_as_str(head.get("sha")) or default_head_sha,
+                head_sha=default_head_sha or _as_str(head.get("sha")),
                 check_name=check_name,
                 check_status=check_status,
                 check_conclusion=check_conclusion,
                 comment_url=check_url,
+                github_updated_at=check_ts,
+                check_run_id=check_id,
+                check_suite_id=suite_id,
             )
         )
     return events

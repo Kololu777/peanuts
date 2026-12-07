@@ -49,6 +49,7 @@ def test_cli_replay_executes_rule_and_respects_no_outputs(
         f"""
 [server]
 enabled = true
+secret = "${{GITHUB_WEBHOOK_SECRET}}"
 
 [[outputs]]
 name = "audit"
@@ -60,7 +61,9 @@ name = "greet"
 repos = ["Kololu777/peanuts"]
 events = ["pull_request"]
 actions = ["opened"]
-command = [{sys.executable!r}, "-c", "print('hello pr', '{{pr_number}}')"]
+senders = ["alice"]
+ignore_forks = false
+command = [{sys.executable!r}, "-c", "import sys; print('hello pr', sys.argv[1])", "{{pr_number}}"]
 """,
         encoding="utf-8",
     )

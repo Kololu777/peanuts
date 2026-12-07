@@ -1,108 +1,132 @@
 # Peanuts
 
-OpenAI **dots** に着想を得た、**親エージェント（Root Mediator）** が人間と複数の **子エージェント（Claude Code CLI / Codex CLI / Antigravity CLI）** を仲介するマルチエージェント・オーケストレーターです。
+**Peanuts** は、既存の AI エージェント CLI（`claude` / `codex` / `agy`）を **サブスクリプション認証のまま** 組み合わせて使うための、マルチエージェント・オーケストレーターと独立周辺ツール群のモノレポです。
 
-- **サブスク認証のまま動作**: APIキー課金ではなく、ログイン済みの `claude` CLI (`claude -p --output-format stream-json --resume`)、`codex` CLI (`codex exec --json` / `resume`)、`agy` CLI (`agy -p --output-format stream-json --resume`) をサブプロセス実行します（オフライン検証用の `mock` プロバイダ同梱）。
-- **再帰的なエージェント間委譲**: 親（Claude/Codex/AGY）が複数テーマを子（Claude/Codex/AGY）へ並列振り分けし、子も最大深度 `--max-depth` の範囲内でさらに孫エージェントを呼べます。
-- **SQLite 永続化マルチターン**: エージェントツリー、プロバイダの `session_id` / `thread_id`、会話履歴、委譲状態、質問、イベントログ（`seq` 付き）を SQLite に保存します。
-- **Web と TUI で作業を共有**: React 製ワークスペースと Textual TUI が同じ FastAPI に接続し、会話・質問・委譲・マージの状態をリアルタイムで共有します。
-- **TLA+ による事前検証**: 状態機械と並行制御を [spec/PeanutsOrchestrator.tla](spec/PeanutsOrchestrator.tla) でモデル検査（TLC）済みです。
+対話しながら並列開発を進める **Orchestrator** と、単体でも組み合わせてでも使える **Python 標準ライブラリ完結の 3 系統（Bots / Hooks / Skills）** で構成されています。
 
-設計の詳細は [docs/architecture.md](docs/architecture.md)（状態遷移図・シーケンス図・TLA+ 検証結果）を参照してください。
+```mermaid
+flowchart TB
+    USER["開発者 / チーム"]
+
+    subgraph ORCH["対話オーケストレーション"]
+        P1["Peanuts Orchestrator\n(peanuts)\n親-子並列委譲・Worktree統合・TUI / Web"]
+    end
+
+    subgraph MICRO["完全独立マイクロサービス群 (Python 3.11+ 標準ライブラリのみ)"]
+        BOTS["Bots (常駐・イベント駆動)\npeanuts-bot-cron\npeanuts-bot-github-pr"]
+        HOOKS["Hooks (ライフサイクル割込)\npeanuts-hook-artifacts\npeanuts-hook-report"]
+        SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci"]
+    end
+
+    CLIS["AI エージェント CLI\nClaude Code (claude) / Codex (codex) / Antigravity (agy)"]
+
+    USER <--> P1
+    P1 --> CLIS
+    BOTS --> CLIS
+    CLIS <--> HOOKS
+    CLIS <--> SKILLS
+```
 
 ---
 
-## インストール（`pipx` / `uvx` / `uv tool`）
+## やりたいことから選ぶ
 
-`pyproject.toml` に `[project.scripts] peanuts = "peanuts.cli:main"` を定義しているため、以下いずれでも利用できます。
+Peanuts は必要なコンポーネントだけを選んで導入できます。
+
+| やりたいこと | 使うコンポーネント | CLI コマンド | ガイド | 設計書 |
+| --- | --- | --- | --- | --- |
+| 親エージェントから複数の子エージェントへ並列・再帰委譲し、Git Worktree で安全に統合したい | **Orchestrator** | `peanuts` | [ガイド](docs/orchestrator-guide.md) | [設計書](docs/architecture.md) |
+| cron 式で定期的にコマンドや AI CLI を巡回実行したい（ジョブ別メモリ付き） | **Cron Bot** | `peanuts-bot-cron` | [ガイド](src/bots/cron/README.md) | [設計書](docs/bots-cron-architecture.md) |
+| GitHub PR・レビュー・コメント・CI チェックを非ポーリングでリアルタイム監視したい | **GitHub PR Bot** | `peanuts-bot-github-pr` | [ガイド](src/bots/github_pr/README.md) | [設計書](docs/bots-github-pr-architecture.md) |
+| 大規模な作業が終わったら自動で人間向け HTML 報告書を作り、共通フォルダへ保存したい | **自動レポート化パイプライン**<br>(`report_hook` → `report_skill` ＋ `artifacts_hook`) | `peanuts-hook-report`<br>`peanuts-skill-report`<br>`peanuts-hook-artifacts` | [連携ガイド](docs/workflow-auto-report.md) | [全体設計](docs/overview-architecture.md) |
+| Python / JS・TS / Rust の未使用コード候補を収集し、誤検知を除いて安全に削除したい | **Dead Code** | `peanuts-skill-dead-code` | [ガイド](src/skills/dead_code/README.md) | [設計書](docs/skills-dead-code-architecture.md) |
+| PR の GitHub CI（Actions / Buildkite 等）のジョブ・ステップ状態と失敗ログを 1 コマンドで確認したい | **GH CI Check** | `peanuts-skill-gh-ci` | [ガイド](src/skills/gh_ci/README.md) | [設計書](docs/skills-gh-ci-architecture.md) |
+| ハードニング済み Docker / VM（ローカル・GCP）で安全にローカル＆Self-Hosted CI を回し GitHub PR へ結果を返したい | **Local CI** | `peanuts-skill-local-ci` | [ガイド](src/skills/local_ci/README.md) | [設計書](docs/skills-local-ci-architecture.md) |
+| 作業報告書や設計図解のスタンドアロン HTML の保存先を全 AI CLI で自動統一したい | **Artifacts Hook** | `peanuts-hook-artifacts` | [ガイド](src/hooks/artifacts_hook/README.md) | [全体設計](docs/overview-architecture.md) |
+
+---
+
+## 動作要件とインストール
+
+### 前提条件
+
+- **Python**: 3.11 以上（開発・推奨は 3.12）
+- **AI CLI**（利用するプロバイダのみ・事前ログイン済みであること）:
+  - Claude Code CLI (`claude`)
+  - OpenAI Codex CLI (`codex`)
+  - Antigravity CLI (`agy`)
+  - ※ Orchestrator はオフライン検証用の `mock` プロバイダを同梱しています。
+- **Node.js**（Orchestrator の Web UI をビルドする場合のみ）: 22.12 以降（22 系 / 24 系）
+
+### インストール方法
+
+`pyproject.toml` にすべての CLI エントリーポイントを定義しているため、`uv` または `pipx` でまとめて導入できます。
 
 ```bash
-# 1. pipx でインストール（ローカルリポジトリから）
-pipx install .
-
-# 2. uv を使う場合（uv tool install は pipx 相当の常駐インストール）
+# 1. uv で常駐インストール（推奨）
 uv tool install .
 
-# 3. インストールせず一時実行したい場合（uvx）
+# 2. 開発中の変更を即反映したい場合（editable インストール）
+uv tool install --editable .
+
+# 3. pipx を使う場合
+pipx install .
+
+# 4. インストールせずに単発実行したい場合（uvx）
 uvx --from . peanuts --provider mock
 ```
 
-> **`pipx` vs `uvx` / `uv tool install` の使い分け**:
-> すでに `uv` を使っているなら、常駐インストールは **`uv tool install`**（`pipx install` と同等かつ高速）、ワンショット試用は **`uvx`** がもっとも快適です。配布パッケージとしては `pyproject.toml` の標準形式なので `pipx` でも `uvx` でもそのまま動きます。
+> **依存ゼロで動かす場合（Bots / Hooks / Skills）**:
+> `src/bots`・`src/hooks`・`src/skills` 配下は **Python 3.11+ の標準ライブラリのみ** で動作します。外部パッケージを入れずに、`PYTHONPATH=src python3 -m bots.cron --help` のように直接実行することもできます。
 
 ---
 
-## クイックスタート
+## 設定ファイルとデータの標準配置
 
-```bash
-# 利用可能な CLI プロバイダ確認 (claude / codex / agy / mock)
-peanuts providers
+Peanuts の各ツールは、OS 標準の XDG 規約に沿った配置を前提に設計されています（すべて `-c` / `--dir` オプションや環境変数で任意に変更可能です）。
 
-# 1. TUI を起動（バックグラウンドでローカル FastAPI サーバーを自動起動）
-peanuts                          # 前回のセッション DB を再開（初回は新規作成）
-peanuts --new                    # 新しいセッション DB を作って開始
-peanuts --db <path|name>         # 指定したセッション DB を開く
-peanuts db-list                  # 保存済みセッション DB を一覧表示し、番号を選んで開く（新規/削除も可）
-peanuts db-delete <番号|名前>    # 指定したセッション DB を削除
-peanuts --provider mock          # まずは Mock で複数テーマ並列委譲・再帰・質問ループを体験
-peanuts --provider claude        # 親に Claude Code CLI を使用
-peanuts --provider codex         # 親に OpenAI Codex CLI を使用
-peanuts --provider agy           # 親に Antigravity CLI を使用
+| 種別 | 推奨パス | 用途 |
+| --- | --- | --- |
+| 設定ファイル | `~/.config/peanuts/<name>.toml` | Bot / Hook / App の TOML 設定（シークレットは `${ENV_VAR}` で参照） |
+| 実行状態・キャッシュ | `~/.cache/peanuts-report-hook/` 等 | 発火履歴、プリンターテストのレシート、重複排除・CI 状態ファイル |
+| ユーザーデータ | `~/.local/share/peanuts-artifacts/artifacts/` | 作業報告書や図解などのスタンドアロン HTML 成果物の保存先 |
+| リポジトリ単位データ | `<repo>/.peanuts/` | Orchestrator の SQLite セッション DB・子エージェント用 Git Worktree |
 
-# 2. サーバー単体起動（Web + React 開発時や、別ターミナルの TUI から接続したい時）
-peanuts serve --host 127.0.0.1 --port 8765 --provider claude
-peanuts tui --server-url http://127.0.0.1:8765
+---
 
-# 3. React 側で型生成するための OpenAPI スキーマ出力
-peanuts openapi --out openapi.json
+## リポジトリ構成
+
+```text
+peanuts/
+├── src/
+│   ├── peanuts1/        # 対話型マルチエージェント・オーケストレーター本体 (FastAPI + Textual TUI + Web)
+│   ├── peanuts2/        # 次期オーケストレーター実験枠 (WIP)
+│   ├── bots/            # 常駐・イベント駆動 Bot 群 (cron, github_pr)
+│   ├── hooks/           # AI CLI ライフサイクル自動割込 Hook 群 (artifacts_hook, report_hook)
+│   └── skills/          # エージェントスキル (SKILL.md) + 補助 CLI 群 (report_skill, dead_code, gh_ci, local_ci)
+├── web/                 # Orchestrator 用 React / TypeScript フロントエンド
+├── spec/                # TLA+ 形式仕様とモデル検査設定 (Orchestrator / MergeQueue / Completion)
+├── docs/                # 全体設計書・個別設計書・ガイド・MkDocs フック
+└── tests/               # ユニット・結合・独立性 (AST) テスト群
 ```
 
-### TUI でのコマンド例
-
-- 通常入力: 選択中のエージェント（デフォルトは `root` 親エージェント）へ送信
-- Mock モードでの動作デモ:
-  - `auth: JWT検証を修正; docs: README更新` → 複数テーマへ並列委譲
-  - `recursive: 機能実装とテスト` → 親 → 子 → 孫 の再帰委譲
-  - `db: 確認 マイグレーション実行` → 子から人間への確認質問（`/answer はい` で再開）
-- `/answer <回答>` / `/answer <q_id> <回答>`: `WAITING_HUMAN` の質問に回答
-  - エージェントが `ask_human` に `options`（`label` / `description` / `recommended`）を付けた場合は選択肢リストを表示。入力欄が空のとき `↑`/`↓` で選び `Enter` で回答（おすすめには ★ 印。`/answer 2` の番号指定・クリック・自由記述も可）
-- `/provider <claude|codex|agy|mock>`: 選択中エージェントのプロバイダ切替
-- `/retry [agent_id]`: `FAILED` エージェントを `IDLE` に復帰
-- `/cancel <delegation_id>`: 委譲をキャンセル
-- `/root`: 送信先を親エージェントに戻す
-
-### Web アプリを起動
-
-リポジトリのルートで次を実行し、ブラウザで [ローカルのワークスペース](http://127.0.0.1:8765/) を開きます。フロントエンドのビルドには Node.js 22.12 以降の 22 系または 24 系が使えます。
-
-```bash
-npm --prefix web ci
-npm --prefix web run build
-uv run peanuts serve --provider claude --child-provider claude
-```
-
-ビルドは初回と Web 側の変更後に必要です。上の起動例ではログイン済みの Claude Code が親と子の依頼を処理します。Codex を使う場合は両方の `claude` を `codex` に置き換えます。TUI を同じセッションに追加するには `peanuts tui --server-url http://127.0.0.1:8765` を実行します。
-
-- **依頼と会話**　概要から親に依頼します。各会話では送信先を選べるので、子への追加メッセージと、親を経由する正式な委譲を使い分けられます。`@` でファイルを補完し、改行を含む依頼は送信ボタンか Ctrl / ⌘ + Enter で送れます。
-- **回答待ち**　質問ごとに選択肢か自由記述で回答すると、担当エージェントが作業を再開します。
-- **委譲と統合**　進行中の依頼を確認・キャンセルでき、完了済みの結果も参照できます。worktree を持つ担当の会話からマージを依頼し、マージキューで進捗を追えます。
-
-開発時は API を 8765 番で起動し、別の端末で `npm --prefix web run dev` を実行します。Vite は REST と WebSocket の両方を API に転送します。整形は `npm --prefix web run fmt`、検査は `fmt:check`、`lint`、`typecheck` で実行できます。
+設計思想・依存境界・CLI 命名規約・コンポーネント間契約の全体像は [全体設計 (System Architecture)](docs/overview-architecture.md) を参照してください。
 
 ---
 
 ## 開発・検証コマンド
 
 ```bash
-# 依存同期
+# 開発依存を同期
 uv sync --python 3.12
 
-# 型チェック (ty)
-ty check
+# Lint & 型チェック
+uv run ruff check src tests
+uv run ty check
 
-# テスト実行 (pytest)
+# テスト実行
 uv run pytest
 
-# TLA+ モデル検査 (tla2tools.jar が手元にある場合)
-java -cp /tmp/tla2tools.jar tlc2.TLC -config spec/PeanutsOrchestrator.cfg spec/PeanutsOrchestrator.tla
+# ドキュメントポータルをローカルプレビュー (http://127.0.0.1:8000/)
+uv run --group docs mkdocs serve
 ```
