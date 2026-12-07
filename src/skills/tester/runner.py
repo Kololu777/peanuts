@@ -1091,6 +1091,8 @@ def ingest_artifacts(
     root: Path,
     junit_paths: Sequence[Path] = (),
     coverage_paths: Sequence[Path] = (),
+    junit_names: Sequence[str] = (),
+    coverage_names: Sequence[str] = (),
     scopes: tuple[str, ...] = (),
     diff_base: str | None = None,
     baseline_name: str | None = None,
@@ -1106,7 +1108,12 @@ def ingest_artifacts(
     parsed_covs: list[ParsedCoverage] = []
 
     for idx, jpath in enumerate(junit_paths, start=1):
-        sid = "junit" if len(junit_paths) == 1 else f"junit-{idx}"
+        inferred_jname = jpath.name.removesuffix(".junit.xml") if jpath.name.endswith(".junit.xml") else ""
+        sid = (
+            junit_names[idx - 1]
+            if idx - 1 < len(junit_names) and junit_names[idx - 1]
+            else (inferred_jname or ("junit" if len(junit_paths) == 1 else f"junit-{idx}"))
+        )
         ctx = ConverterContext(suite_id=sid, tool="junit", root=root, suite_cwd=root)
         try:
             raw = read_safe_artifact_text(jpath)
@@ -1157,7 +1164,12 @@ def ingest_artifacts(
         all_failures.extend(pt.failures)
 
     for idx, cpath in enumerate(coverage_paths, start=1):
-        sid = "coverage" if len(coverage_paths) == 1 else f"coverage-{idx}"
+        inferred_cname = cpath.name.removesuffix(".coverage.xml") if cpath.name.endswith(".coverage.xml") else ""
+        sid = (
+            coverage_names[idx - 1]
+            if idx - 1 < len(coverage_names) and coverage_names[idx - 1]
+            else (inferred_cname or ("coverage" if len(coverage_paths) == 1 else f"coverage-{idx}"))
+        )
         ctx = ConverterContext(suite_id=sid, tool="coverage", root=root, suite_cwd=root)
         try:
             raw = read_safe_artifact_text(cpath)

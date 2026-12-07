@@ -100,26 +100,27 @@ def parse_unified_zero_diff(diff_text: str) -> dict[str, set[int]]:
 
 
 def collect_git_diff_added_lines(root: Path, base_ref: str) -> dict[str, set[int]]:
-    """Run `git diff --unified=0` against `merge-base(base_ref, HEAD)` (falling back to `base_ref`)."""
+    """Run `git diff --unified=0` against `merge-base(base_ref, HEAD)` (or an explicit `base...head` range)."""
     clean_ref = validate_git_ref(base_ref)
 
     diff_target = clean_ref
-    try:
-        mb_proc = subprocess.run(
-            ["git", "merge-base", clean_ref, "HEAD"],
-            cwd=str(root),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            check=False,
-        )
-        if mb_proc.returncode == 0 and mb_proc.stdout.strip():
-            diff_target = mb_proc.stdout.strip().splitlines()[0].strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ConfigError(f"Failed to invoke git for --diff {clean_ref!r}: {exc}") from exc
+    if ".." not in clean_ref:
+        try:
+            mb_proc = subprocess.run(
+                ["git", "merge-base", clean_ref, "HEAD"],
+                cwd=str(root),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+            if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+                diff_target = mb_proc.stdout.strip().splitlines()[0].strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ConfigError(f"Failed to invoke git for --diff {clean_ref!r}: {exc}") from exc
 
     try:
         diff_proc = subprocess.run(
