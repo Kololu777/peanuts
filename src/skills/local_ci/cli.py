@@ -22,6 +22,7 @@ from skills.local_ci.config import (
     load_config,
     render_starter_toml,
     resolve_config_path,
+    resolve_repo_jobs,
 )
 from skills.local_ci.github_reporter import GHStatusRunner, _default_gh_runner, verify_github_pr_trigger
 from skills.local_ci.models import (
@@ -384,6 +385,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Shortcut for `--checkout-mode working_tree` (manual local edits only; forbidden with --from-github-event/--report-github).",
     )
     run_p.add_argument(
+        "--jobs-from-working-tree",
+        action="store_true",
+        help="Read `jobs_from_repo` from the local working tree instead of `jobs_ref` (manual local testing only; forbidden with --from-github-event/--report-github/--comment-pr).",
+    )
+    run_p.add_argument(
         "--from-github-event",
         action="store_true",
         help="Read normalized PR event JSON from stdin (`peanuts-bot-github-pr`) and enforce [security] allowlist + outside-repo config.",
@@ -497,8 +503,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).expanduser().resolve()
     cfg_path = resolve_config_path(args.config, repo_root=repo_root)
     cfg = load_config(cfg_path)
+    if cfg.jobs_from_repo is not None:
+        cfg = resolve_repo_jobs(cfg, repo_root=repo_root)
     ordered = resolve_job_order(cfg.jobs)
     print(f"Config OK: {cfg.source_path}")
+    if cfg.jobs_from_repo is not None:
+        print(f"  jobs_from_repo:   {cfg.jobs_from_repo} (ref={cfg.jobs_ref})")
     print(f"  default backend:  {cfg.runner.backend}")
     print(f"  checkout mode:    {cfg.security.checkout_mode} (ignore_forks={cfg.security.ignore_forks})")
     print(f"  allowed_authors:  {list(cfg.security.allowed_authors)}")
@@ -511,6 +521,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).expanduser().resolve()
     cfg_path = resolve_config_path(args.config, repo_root=repo_root)
     cfg = load_config(cfg_path)
+    if cfg.jobs_from_repo is not None:
+        cfg = resolve_repo_jobs(cfg, repo_root=repo_root)
     ordered = resolve_job_order(cfg.jobs)
     if args.as_json:
         print(
@@ -610,6 +622,10 @@ def _cmd_run(
                 "Security policy: custom runner.log_dir is prohibited in an in-repo config file; "
                 "use a trusted config OUTSIDE --repo-root."
             )
+        if cfg.jobs_from_repo is not None or cfg.job_overrides:
+            raise LocalCIRunError(
+                "Security policy: jobs_from_repo and [job_overrides] require a trusted host config OUTSIDE --repo-root."
+            )
         if (
             args.report_github
             or args.comment_pr
@@ -689,6 +705,13 @@ def _cmd_run(
         )
         if isinstance(fetched_ref, str) and fetched_ref:
             target_ref = fetched_ref
+
+    if args.jobs_from_working_tree and (args.from_github_event or args.report_github or args.comment_pr):
+        raise LocalCIRunError(
+            "Security policy: --jobs-from-working-tree is prohibited with --from-github-event, --report-github, or --comment-pr."
+        )
+    if cfg.jobs_from_repo is not None:
+        cfg = resolve_repo_jobs(cfg, repo_root=repo_root, use_working_tree=bool(args.jobs_from_working_tree))
 
     summary = run_ci(
         cfg,

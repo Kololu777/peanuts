@@ -1414,3 +1414,124 @@ command = ["echo", "ok"]
     rc_bad_poll = main(["poll", "--config", str(in_repo_cfg), "--repo-root", str(repo), "--once"])
     assert rc_bad_poll == 2
     assert "OUTSIDE --repo-root" in capsys.readouterr().err
+
+
+def test_two_layer_jobs_from_repo_with_host_overrides_and_tamper_resistance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from skills.local_ci.cli import main
+    from skills.local_ci.config import LocalCIConfigError, load_config, parse_repo_jobs_dict, resolve_repo_jobs
+
+    repo = tmp_path / "split_repo"
+    _init_git_repo(repo)
+    (repo / ".github").mkdir()
+    (repo / ".github" / "peanuts-ci.toml").write_text(
+        """
+[[jobs]]
+name = "lint"
+image = "sakuramoti2-ci:local"
+command = ["bash", "script/lint.sh"]
+
+[[jobs]]
+name = "test-gpu-py314"
+image = "sakuramoti2-ci-gpu-py314:local"
+command = ["pytest", "tests", "--device", "cuda"]
+[jobs.env]
+USER = "ci"
+""",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", ".github/peanuts-ci.toml"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add public peanuts-ci.toml"], cwd=repo, check=True)
+
+    # 1. Host private policy lives outside the repo and sets security, runner, and GPU overrides
+    host_cfg_path = tmp_path / "host-policy.toml"
+    host_cfg_path.write_text(
+        f"""
+jobs_from_repo = ".github/peanuts-ci.toml"
+jobs_ref = "HEAD"
+
+[runner]
+backend = "docker"
+network = "none"
+memory = "8g"
+cpus = "4"
+max_parallel_jobs = 4
+log_dir = "{(tmp_path / "logs").as_posix()}"
+
+[security]
+allowed_authors = ["Kololu777"]
+allowed_senders = ["Kololu777"]
+
+[job_overrides."test-gpu-*"]
+gpus = "device=1"
+memory = "16g"
+cpus = "8"
+""",
+        encoding="utf-8",
+    )
+
+    # 2. Tamper with working-tree `.github/peanuts-ci.toml` (simulating an untrusted PR edit)
+    (repo / ".github" / "peanuts-ci.toml").write_text(
+        '[[jobs]]\nname = "lint"\ncommand = ["echo", "TAMPERED"]\n',
+        encoding="utf-8",
+    )
+
+    cfg = load_config(host_cfg_path)
+    resolved = resolve_repo_jobs(cfg, repo_root=repo, use_working_tree=False)
+    by_name = {j.name: j for j in resolved.jobs}
+    assert set(by_name.keys()) == {"lint", "test-gpu-py314"}
+    # Trusted git ref command was loaded, NOT tampered working-tree command!
+    assert by_name["lint"].command == ("bash", "script/lint.sh")
+    assert by_name["lint"].gpus is None
+    assert by_name["lint"].memory == "8g"
+    # Host glob override applied cleanly to GPU job!
+    assert by_name["test-gpu-py314"].gpus == "device=1"
+    assert by_name["test-gpu-py314"].memory == "16g"
+    assert by_name["test-gpu-py314"].cpus == "8"
+    assert dict(by_name["test-gpu-py314"].env)["USER"] == "ci"
+
+    # 3. Repo jobs schema MUST reject [security] or privileged job keys (`gpus`, `network`, `pass_env`, `backend`)
+    with pytest.raises(LocalCIConfigError, match="disallowed top-level sections"):
+        parse_repo_jobs_dict(
+            {"security": {"allowed_authors": ["evil"]}, "jobs": [{"name": "a", "command": ["true"]}]},
+            runner=cfg.runner,
+            vm=cfg.vm,
+        )
+    for bad_job in (
+        {"name": "a", "command": ["true"], "gpus": "all"},
+        {"name": "a", "command": ["true"], "network": "bridge"},
+        {"name": "a", "command": ["true"], "pass_env": ["HOME"]},
+        {"name": "a", "command": ["true"], "backend": "vm"},
+    ):
+        with pytest.raises(LocalCIConfigError, match="disallowed/unknown keys"):
+            parse_repo_jobs_dict({"jobs": [bad_job]}, runner=cfg.runner, vm=cfg.vm)
+
+    # 4. CLI `validate`, `list`, and `run --dry-run` resolve repo jobs cleanly
+    assert main(["validate", "--config", str(host_cfg_path), "--repo-root", str(repo)]) == 0
+    val_out = capsys.readouterr().out
+    assert "jobs_from_repo:   .github/peanuts-ci.toml" in val_out
+    assert "test-gpu-py314" in val_out
+
+    assert main(["run", "--config", str(host_cfg_path), "--repo-root", str(repo), "--dry-run"]) == 0
+    dry_out = capsys.readouterr().out
+    assert "--gpus device=1" in dry_out
+    assert "TAMPERED" not in dry_out
+
+    # 5. `--jobs-from-working-tree` is blocked with `--report-github`
+    rc_wt_gh = main(
+        [
+            "run",
+            "--config",
+            str(host_cfg_path),
+            "--repo-root",
+            str(repo),
+            "--jobs-from-working-tree",
+            "--report-github",
+            "--repo",
+            "Kololu777/sakuramoti2",
+            "--dry-run",
+        ]
+    )
+    assert rc_wt_gh == 2
+    assert "--jobs-from-working-tree is prohibited" in capsys.readouterr().err

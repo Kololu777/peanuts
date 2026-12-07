@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from skills.local_ci.config import LocalCIConfig
+from skills.local_ci.config import LocalCIConfig, resolve_repo_jobs
 from skills.local_ci.github_reporter import GHStatusRunner, _default_gh_runner
 from skills.local_ci.models import (
     VALID_FULL_SHA_RE,
@@ -22,6 +23,7 @@ from skills.local_ci.models import (
     is_valid_repo_slug,
 )
 from skills.local_ci.runner import CommandExecutor, LocalCIRunError, default_command_executor, run_ci
+from skills.local_ci.sandbox import _git_env
 
 MAX_POLL_STATE_ENTRIES = 1000
 
@@ -377,11 +379,26 @@ def poll_once(
             continue
 
         try:
+            run_cfg = cfg
+            if cfg.jobs_from_repo is not None:
+                if cfg.jobs_ref.startswith("origin/"):
+                    ref_branch = cfg.jobs_ref[len("origin/") :]
+                    if ref_branch and not ref_branch.startswith("-"):
+                        subprocess.run(
+                            ["git", "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "origin", ref_branch],
+                            cwd=repo_root,
+                            env=_git_env(),
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            timeout=30.0,
+                            check=False,
+                        )
+                run_cfg = resolve_repo_jobs(cfg, repo_root=repo_root, use_working_tree=False)
             target_ref = eff_ctx.head_sha
             if fetch_fn is not None:
                 target_ref = fetch_fn(repo_root, eff_ctx.head_sha, eff_ctx.pr_number)
             summary = run_ci(
-                cfg,
+                run_cfg,
                 repo_root=repo_root,
                 commit_ref=target_ref,
                 trigger=eff_ctx,

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
 import re
+import subprocess
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from skills.local_ci.models import BackendName, CheckoutMode, SecurityPolicy
@@ -140,7 +142,8 @@ def has_ssh_agent_forwarding(prefix: tuple[str, ...]) -> bool:
     return False
 
 
-_TOP_KEYS = frozenset({"runner", "security", "github", "vm", "jobs"})
+_TOP_KEYS = frozenset({"runner", "security", "github", "vm", "jobs", "jobs_from_repo", "jobs_ref", "job_overrides"})
+_REPO_JOBS_TOP_KEYS = frozenset({"jobs"})
 _RUNNER_KEYS = frozenset(
     {
         "backend",
@@ -196,6 +199,39 @@ _JOB_KEYS = frozenset(
         "env",
         "pass_env",
         "depends_on",
+        "gpus",
+        "coverage_xml",
+        "enabled",
+    }
+)
+# Public repo-side `.github/peanuts-ci.toml` can ONLY declare non-privileged job definitions.
+# Host security boundaries (gpus, network, memory/cpus/pids, read_only_root, pass_env, backend)
+# MUST live in the trusted host config (`[runner]` / `[job_overrides]`).
+_REPO_JOB_KEYS = frozenset(
+    {
+        "name",
+        "command",
+        "image",
+        "workdir",
+        "timeout_seconds",
+        "env",
+        "depends_on",
+        "coverage_xml",
+        "enabled",
+    }
+)
+_JOB_OVERRIDE_KEYS = frozenset(
+    {
+        "backend",
+        "image",
+        "network",
+        "memory",
+        "cpus",
+        "pids_limit",
+        "read_only_root",
+        "timeout_seconds",
+        "env",
+        "pass_env",
         "gpus",
         "coverage_xml",
         "enabled",
@@ -271,6 +307,26 @@ class JobSpec:
 
 
 @dataclass(frozen=True)
+class JobOverride:
+    """Host-side per-job override matched by glob pattern (e.g. `test-gpu-*`)."""
+
+    pattern: str
+    backend: BackendName | None = None
+    image: str | None = None
+    network: str | None = None
+    memory: str | None = None
+    cpus: str | None = None
+    pids_limit: int | None = None
+    read_only_root: bool | None = None
+    timeout_seconds: int | None = None
+    env: tuple[tuple[str, str], ...] = ()
+    pass_env: tuple[str, ...] | None = None
+    gpus: str | None = None
+    coverage_xml: str | None = None
+    enabled: bool | None = None
+
+
+@dataclass(frozen=True)
 class LocalCIConfig:
     """Validated top-level `.peanuts-ci.toml` configuration."""
 
@@ -280,6 +336,9 @@ class LocalCIConfig:
     vm: VMBackendConfig
     jobs: tuple[JobSpec, ...]
     source_path: Path | None = None
+    jobs_from_repo: str | None = None
+    jobs_ref: str = "origin/main"
+    job_overrides: tuple[JobOverride, ...] = ()
 
 
 def _require_table(parent: dict[str, object], key: str, allowed_keys: frozenset[str]) -> dict[str, object]:
@@ -530,10 +589,101 @@ def parse_config_dict(
         use_ssh_agent=_bool_val(vm_tbl, "use_ssh_agent", False, "vm"),
     )
 
-    raw_jobs = data.get("jobs")
-    if not isinstance(raw_jobs, list) or not raw_jobs:
-        raise LocalCIConfigError("Config must define at least one [[jobs]] entry")
+    raw_jobs_from_repo = _opt_str(data, "jobs_from_repo", "config")
+    if raw_jobs_from_repo is not None:
+        if "\x00" in raw_jobs_from_repo or "\r" in raw_jobs_from_repo or "\n" in raw_jobs_from_repo:
+            raise LocalCIConfigError("jobs_from_repo must not contain NUL or newline characters")
+        jfr_p = Path(raw_jobs_from_repo)
+        if jfr_p.is_absolute() or ".." in jfr_p.parts:
+            raise LocalCIConfigError(
+                f"jobs_from_repo must be a relative path inside the repository, got {raw_jobs_from_repo!r}"
+            )
 
+    raw_jobs_ref = _str_val(data, "jobs_ref", "origin/main", "config")
+    if (
+        raw_jobs_ref.startswith("-")
+        or any(ch.isspace() for ch in raw_jobs_ref)
+        or "\x00" in raw_jobs_ref
+        or ".." in raw_jobs_ref
+    ):
+        raise LocalCIConfigError(f"Invalid jobs_ref: {raw_jobs_ref!r}")
+
+    job_overrides = _parse_job_overrides(data.get("job_overrides"), vm=vm)
+
+    raw_jobs = data.get("jobs")
+    if raw_jobs is None and raw_jobs_from_repo is not None:
+        jobs_tuple: tuple[JobSpec, ...] = ()
+    else:
+        if not isinstance(raw_jobs, list) or not raw_jobs:
+            raise LocalCIConfigError("Config must define at least one [[jobs]] entry (or set jobs_from_repo)")
+        jobs_tuple = _parse_job_list(raw_jobs, runner=runner, vm=vm, allowed_keys=_JOB_KEYS)
+        if job_overrides:
+            jobs_tuple = apply_job_overrides(jobs_tuple, job_overrides, runner=runner, vm=vm)
+        _validate_dag(jobs_tuple)
+
+    return LocalCIConfig(
+        runner=runner,
+        security=security,
+        github=github,
+        vm=vm,
+        jobs=jobs_tuple,
+        source_path=source_path,
+        jobs_from_repo=raw_jobs_from_repo,
+        jobs_ref=raw_jobs_ref,
+        job_overrides=job_overrides,
+    )
+
+
+def _parse_env_table(raw_env: object, scope: str) -> tuple[tuple[str, str], ...]:
+    env_pairs: list[tuple[str, str]] = []
+    if raw_env is None:
+        return ()
+    if not isinstance(raw_env, dict):
+        raise LocalCIConfigError(f"{scope}.env must be a table of string key/value pairs")
+    for k, v in raw_env.items():
+        k_str = str(k)
+        if not _ENV_NAME_RE.match(k_str):
+            raise LocalCIConfigError(f"{scope}.env has invalid env var name: {k_str!r}")
+        if not isinstance(v, str):
+            raise LocalCIConfigError(f"{scope}.env.{k_str} must be a string")
+        if "\x00" in v or "\r" in v or "\n" in v:
+            raise LocalCIConfigError(f"{scope}.env.{k_str} must not contain NUL or newline characters")
+        env_pairs.append((k_str, v))
+    return tuple(env_pairs)
+
+
+def _parse_pass_env_list(raw_pass_env: object, scope: str) -> tuple[str, ...]:
+    pass_env = _str_list(raw_pass_env, f"{scope}.pass_env")
+    for var in pass_env:
+        if not _ENV_NAME_RE.match(var):
+            raise LocalCIConfigError(f"{scope}.pass_env has invalid env var name: {var!r}")
+        if var.upper() in FORBIDDEN_PASS_ENV_NAMES:
+            raise LocalCIConfigError(
+                f"{scope}.pass_env forbids forwarding sensitive host credential {var!r} into CI runner"
+            )
+    return pass_env
+
+
+def _validate_coverage_xml_path(coverage_xml: str | None, scope: str) -> str | None:
+    if coverage_xml is None:
+        return None
+    if "\x00" in coverage_xml or "\r" in coverage_xml or "\n" in coverage_xml:
+        raise LocalCIConfigError(f"{scope}.coverage_xml must not contain NUL or newline characters")
+    cov_p = Path(coverage_xml)
+    if cov_p.is_absolute() or ".." in cov_p.parts:
+        raise LocalCIConfigError(
+            f"{scope}.coverage_xml must be a relative path inside the repository, got {coverage_xml!r}"
+        )
+    return coverage_xml
+
+
+def _parse_job_list(
+    raw_jobs: list[object],
+    *,
+    runner: RunnerDefaults,
+    vm: VMBackendConfig,
+    allowed_keys: frozenset[str],
+) -> tuple[JobSpec, ...]:
     parsed_jobs: list[JobSpec] = []
     seen_names: set[str] = set()
     for idx, raw_job in enumerate(raw_jobs):
@@ -541,9 +691,9 @@ def parse_config_dict(
         if not isinstance(raw_job, dict):
             raise LocalCIConfigError(f"{scope} must be a TOML table")
         jtbl = {str(k): v for k, v in raw_job.items()}
-        unknown_j = set(jtbl.keys()) - _JOB_KEYS
+        unknown_j = set(jtbl.keys()) - allowed_keys
         if unknown_j:
-            raise LocalCIConfigError(f"{scope} has unknown keys: {sorted(unknown_j)}")
+            raise LocalCIConfigError(f"{scope} has disallowed/unknown keys: {sorted(unknown_j)}")
 
         name = _str_val(jtbl, "name", "", scope)
         if not _JOB_NAME_RE.match(name):
@@ -566,29 +716,8 @@ def parse_config_dict(
         else:
             raise LocalCIConfigError(f"{scope}.command must be a non-empty array of strings (exec without shell)")
 
-        raw_env = jtbl.get("env")
-        env_pairs: list[tuple[str, str]] = []
-        if raw_env is not None:
-            if not isinstance(raw_env, dict):
-                raise LocalCIConfigError(f"{scope}.env must be a table of string key/value pairs")
-            for k, v in raw_env.items():
-                k_str = str(k)
-                if not _ENV_NAME_RE.match(k_str):
-                    raise LocalCIConfigError(f"{scope}.env has invalid env var name: {k_str!r}")
-                if not isinstance(v, str):
-                    raise LocalCIConfigError(f"{scope}.env.{k_str} must be a string")
-                if "\x00" in v or "\r" in v or "\n" in v:
-                    raise LocalCIConfigError(f"{scope}.env.{k_str} must not contain NUL or newline characters")
-                env_pairs.append((k_str, v))
-
-        pass_env = _str_list(jtbl.get("pass_env"), f"{scope}.pass_env")
-        for var in pass_env:
-            if not _ENV_NAME_RE.match(var):
-                raise LocalCIConfigError(f"{scope}.pass_env has invalid env var name: {var!r}")
-            if var.upper() in FORBIDDEN_PASS_ENV_NAMES:
-                raise LocalCIConfigError(
-                    f"{scope}.pass_env forbids forwarding sensitive host credential {var!r} into CI runner"
-                )
+        env_pairs = _parse_env_table(jtbl.get("env"), scope)
+        pass_env = _parse_pass_env_list(jtbl.get("pass_env"), scope) if "pass_env" in allowed_keys else ()
 
         workdir = _opt_str(jtbl, "workdir", scope)
         if workdir is not None and (Path(workdir).is_absolute() or ".." in Path(workdir).parts):
@@ -601,18 +730,9 @@ def parse_config_dict(
         elif job_backend == "docker":
             job_image = runner.default_image
 
-        raw_gpus = _opt_str(jtbl, "gpus", scope)
+        raw_gpus = _opt_str(jtbl, "gpus", scope) if "gpus" in allowed_keys else None
         job_gpus = _validate_gpus(raw_gpus, f"{scope}.gpus") if raw_gpus is not None else runner.gpus
-
-        coverage_xml = _opt_str(jtbl, "coverage_xml", scope)
-        if coverage_xml is not None:
-            if "\x00" in coverage_xml or "\r" in coverage_xml or "\n" in coverage_xml:
-                raise LocalCIConfigError(f"{scope}.coverage_xml must not contain NUL or newline characters")
-            cov_p = Path(coverage_xml)
-            if cov_p.is_absolute() or ".." in cov_p.parts:
-                raise LocalCIConfigError(
-                    f"{scope}.coverage_xml must be a relative path inside the repository, got {coverage_xml!r}"
-                )
+        coverage_xml = _validate_coverage_xml_path(_opt_str(jtbl, "coverage_xml", scope), scope)
 
         parsed_jobs.append(
             JobSpec(
@@ -622,15 +742,29 @@ def parse_config_dict(
                 image=job_image,
                 workdir=workdir,
                 network=_validate_network(
-                    _str_val(jtbl, "network", runner.network, scope),
+                    _str_val(jtbl, "network", runner.network, scope) if "network" in allowed_keys else runner.network,
                     f"{scope}.network",
                 ),
-                memory=_validate_memory(_str_val(jtbl, "memory", runner.memory, scope), f"{scope}.memory"),
-                cpus=_validate_cpus(str(jtbl.get("cpus", runner.cpus)).strip(), f"{scope}.cpus"),
-                pids_limit=_int_val(jtbl, "pids_limit", runner.pids_limit, scope, minimum=16),
-                read_only_root=_bool_val(jtbl, "read_only_root", runner.read_only_root, scope),
+                memory=_validate_memory(
+                    _str_val(jtbl, "memory", runner.memory, scope) if "memory" in allowed_keys else runner.memory,
+                    f"{scope}.memory",
+                ),
+                cpus=_validate_cpus(
+                    str(jtbl.get("cpus", runner.cpus)).strip() if "cpus" in allowed_keys else runner.cpus,
+                    f"{scope}.cpus",
+                ),
+                pids_limit=(
+                    _int_val(jtbl, "pids_limit", runner.pids_limit, scope, minimum=16)
+                    if "pids_limit" in allowed_keys
+                    else runner.pids_limit
+                ),
+                read_only_root=(
+                    _bool_val(jtbl, "read_only_root", runner.read_only_root, scope)
+                    if "read_only_root" in allowed_keys
+                    else runner.read_only_root
+                ),
                 timeout_seconds=_int_val(jtbl, "timeout_seconds", runner.timeout_seconds, scope, minimum=1),
-                env=tuple(env_pairs),
+                env=env_pairs,
                 pass_env=pass_env,
                 depends_on=_str_list(jtbl.get("depends_on"), f"{scope}.depends_on"),
                 gpus=job_gpus,
@@ -638,18 +772,203 @@ def parse_config_dict(
                 enabled=_bool_val(jtbl, "enabled", True, scope),
             )
         )
+    return tuple(parsed_jobs)
 
-    jobs_tuple = tuple(parsed_jobs)
-    _validate_dag(jobs_tuple)
 
-    return LocalCIConfig(
-        runner=runner,
-        security=security,
-        github=github,
-        vm=vm,
-        jobs=jobs_tuple,
-        source_path=source_path,
-    )
+def _parse_job_overrides(raw: object, *, vm: VMBackendConfig) -> tuple[JobOverride, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise LocalCIConfigError("[job_overrides] must be a TOML table mapping glob patterns to override tables")
+    overrides: list[JobOverride] = []
+    for raw_pat, raw_tbl in raw.items():
+        pat = str(raw_pat).strip()
+        if not pat:
+            raise LocalCIConfigError("[job_overrides] pattern must be non-empty")
+        scope = f"job_overrides[{pat!r}]"
+        if not isinstance(raw_tbl, dict):
+            raise LocalCIConfigError(f"{scope} must be a TOML table")
+        tbl = {str(k): v for k, v in raw_tbl.items()}
+        unknown = set(tbl.keys()) - _JOB_OVERRIDE_KEYS
+        if unknown:
+            raise LocalCIConfigError(f"{scope} has unknown keys: {sorted(unknown)}")
+
+        ov_backend: BackendName | None = (
+            _parse_backend(str(tbl["backend"]), f"{scope}.backend") if "backend" in tbl else None
+        )
+        if ov_backend == "vm" and not vm.command_prefix:
+            raise LocalCIConfigError(f"{scope} sets backend='vm', but [vm].command_prefix is empty")
+
+        ov_image = _validate_image(_str_val(tbl, "image", "", scope), f"{scope}.image") if "image" in tbl else None
+        ov_network = (
+            _validate_network(_str_val(tbl, "network", "", scope), f"{scope}.network") if "network" in tbl else None
+        )
+        ov_memory = _validate_memory(_str_val(tbl, "memory", "", scope), f"{scope}.memory") if "memory" in tbl else None
+        ov_cpus = _validate_cpus(str(tbl["cpus"]).strip(), f"{scope}.cpus") if "cpus" in tbl else None
+        ov_pids = _int_val(tbl, "pids_limit", 256, scope, minimum=16) if "pids_limit" in tbl else None
+        ov_ro = _bool_val(tbl, "read_only_root", True, scope) if "read_only_root" in tbl else None
+        ov_timeout = _int_val(tbl, "timeout_seconds", 600, scope, minimum=1) if "timeout_seconds" in tbl else None
+        ov_env = _parse_env_table(tbl.get("env"), scope) if "env" in tbl else ()
+        ov_pass_env = _parse_pass_env_list(tbl.get("pass_env"), scope) if "pass_env" in tbl else None
+        ov_gpus = _validate_gpus(_opt_str(tbl, "gpus", scope), f"{scope}.gpus") if "gpus" in tbl else None
+        ov_cov = (
+            _validate_coverage_xml_path(_opt_str(tbl, "coverage_xml", scope), scope) if "coverage_xml" in tbl else None
+        )
+        ov_enabled = _bool_val(tbl, "enabled", True, scope) if "enabled" in tbl else None
+
+        overrides.append(
+            JobOverride(
+                pattern=pat,
+                backend=ov_backend,
+                image=ov_image,
+                network=ov_network,
+                memory=ov_memory,
+                cpus=ov_cpus,
+                pids_limit=ov_pids,
+                read_only_root=ov_ro,
+                timeout_seconds=ov_timeout,
+                env=ov_env,
+                pass_env=ov_pass_env,
+                gpus=ov_gpus,
+                coverage_xml=ov_cov,
+                enabled=ov_enabled,
+            )
+        )
+    return tuple(overrides)
+
+
+def apply_job_overrides(
+    jobs: tuple[JobSpec, ...],
+    overrides: tuple[JobOverride, ...],
+    *,
+    runner: RunnerDefaults,
+    vm: VMBackendConfig,
+) -> tuple[JobSpec, ...]:
+    """Apply host-side `[job_overrides.<pattern>]` overrides onto parsed jobs."""
+    if not overrides:
+        return jobs
+    out: list[JobSpec] = []
+    for job in jobs:
+        cur = job
+        for ov in overrides:
+            if not fnmatch.fnmatchcase(cur.name, ov.pattern):
+                continue
+            merged_env = dict(cur.env)
+            for k, v in ov.env:
+                merged_env[k] = v
+            next_backend = ov.backend if ov.backend is not None else cur.backend
+            if next_backend == "vm" and not vm.command_prefix:
+                raise LocalCIConfigError(
+                    f"Job {cur.name!r} overridden to backend='vm', but [vm].command_prefix is empty"
+                )
+            next_image = ov.image if ov.image is not None else cur.image
+            if next_backend == "docker" and next_image is None:
+                next_image = runner.default_image
+            cur = replace(
+                cur,
+                backend=next_backend,
+                image=next_image,
+                network=ov.network if ov.network is not None else cur.network,
+                memory=ov.memory if ov.memory is not None else cur.memory,
+                cpus=ov.cpus if ov.cpus is not None else cur.cpus,
+                pids_limit=ov.pids_limit if ov.pids_limit is not None else cur.pids_limit,
+                read_only_root=ov.read_only_root if ov.read_only_root is not None else cur.read_only_root,
+                timeout_seconds=ov.timeout_seconds if ov.timeout_seconds is not None else cur.timeout_seconds,
+                env=tuple(merged_env.items()),
+                pass_env=ov.pass_env if ov.pass_env is not None else cur.pass_env,
+                gpus=ov.gpus if ov.gpus is not None else cur.gpus,
+                coverage_xml=ov.coverage_xml if ov.coverage_xml is not None else cur.coverage_xml,
+                enabled=ov.enabled if ov.enabled is not None else cur.enabled,
+            )
+        out.append(cur)
+    return tuple(out)
+
+
+def parse_repo_jobs_dict(
+    data: dict[str, object],
+    *,
+    runner: RunnerDefaults,
+    vm: VMBackendConfig,
+) -> tuple[JobSpec, ...]:
+    """Parse a public repo-side `.github/peanuts-ci.toml` (restricted strictly to non-privileged `[[jobs]]`)."""
+    unknown_top = set(data.keys()) - _REPO_JOBS_TOP_KEYS
+    if unknown_top:
+        raise LocalCIConfigError(
+            f"Repo jobs file may only define [[jobs]] (disallowed top-level sections: {sorted(unknown_top)}). "
+            "Keep [security], [runner], [github], and [vm] in the private host config."
+        )
+    raw_jobs = data.get("jobs")
+    if not isinstance(raw_jobs, list) or not raw_jobs:
+        raise LocalCIConfigError("Repo jobs file must define at least one [[jobs]] entry")
+    return _parse_job_list(raw_jobs, runner=runner, vm=vm, allowed_keys=_REPO_JOB_KEYS)
+
+
+def resolve_repo_jobs(
+    cfg: LocalCIConfig,
+    *,
+    repo_root: Path,
+    use_working_tree: bool = False,
+) -> LocalCIConfig:
+    """Resolve `jobs_from_repo` from trusted `jobs_ref` (e.g. `origin/main`) and apply host `[job_overrides]`."""
+    if cfg.jobs_from_repo is None:
+        return cfg
+
+    rel_posix = Path(cfg.jobs_from_repo).as_posix()
+    while rel_posix.startswith("./"):
+        rel_posix = rel_posix[2:]
+    resolved_root = repo_root.expanduser().resolve()
+
+    if use_working_tree:
+        cur = resolved_root
+        for part in Path(rel_posix).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise LocalCIConfigError(f"Refusing symlink in jobs_from_repo path: {cfg.jobs_from_repo!r}")
+        if not is_path_inside(cur, resolved_root) or not cur.is_file():
+            raise LocalCIConfigError(f"jobs_from_repo file not found in working tree: {cur}")
+        try:
+            raw_text = cur.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LocalCIConfigError(f"Failed to read {cur}: {exc}") from exc
+    else:
+        env = os.environ.copy()
+        raw_path = env.get("PATH")
+        if raw_path:
+            clean = [seg for seg in raw_path.split(os.pathsep) if seg and os.path.isabs(seg)]
+            env["PATH"] = os.pathsep.join(clean) if clean else "/usr/local/bin:/usr/bin:/bin"
+        env["LC_ALL"] = "C"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        spec = f"{cfg.jobs_ref}:{rel_posix}"
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "core.hooksPath=/dev/null", "show", spec],
+                cwd=resolved_root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15.0,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise LocalCIConfigError(f"Failed to load {spec!r} via git show: {exc}") from exc
+        if proc.returncode != 0:
+            raise LocalCIConfigError(
+                f"Could not read jobs_from_repo {spec!r} from {resolved_root}: {proc.stderr.strip()}"
+            )
+        raw_text = proc.stdout
+
+    try:
+        raw_dict = tomllib.loads(raw_text)
+    except tomllib.TOMLDecodeError as exc:
+        raise LocalCIConfigError(f"Failed to parse repo jobs file {cfg.jobs_from_repo!r}: {exc}") from exc
+
+    repo_jobs = parse_repo_jobs_dict(raw_dict, runner=cfg.runner, vm=cfg.vm)
+    merged_jobs = apply_job_overrides(repo_jobs, cfg.job_overrides, runner=cfg.runner, vm=cfg.vm)
+    _validate_dag(merged_jobs)
+    return replace(cfg, jobs=merged_jobs)
 
 
 def load_config(path: Path) -> LocalCIConfig:
