@@ -634,6 +634,7 @@ def _cmd_run(
             or cfg.github.post_pr_comment
             or cfg.github.pr_comment_include_failure_logs
             or cfg.github.pr_comment_use_tester
+            or bool(cfg.github.watch_branches)
             or cfg.github.pr_comment_marker != "peanuts-local-ci-summary"
             or any(j.coverage_xml is not None or j.junit_xml is not None for j in cfg.jobs)
         ):
@@ -798,9 +799,10 @@ def _cmd_poll(
             if dec.action == "skipped_seen" and not args.once:
                 continue
             extra = f" overall={dec.overall} run={dec.run_id}" if dec.run_id else ""
+            target_label = f"{cycle.repository}@{dec.branch}" if dec.branch else f"{cycle.repository}#{dec.pr_number}"
+            sha_label = dec.head_sha[:7] if dec.head_sha else "-"
             print(
-                f"[poll] {cycle.repository}#{dec.pr_number} ({dec.head_sha[:7]}, by {dec.pr_author}): "
-                f"{dec.action}{extra} — {dec.reason}",
+                f"[poll] {target_label} ({sha_label}, by {dec.pr_author}): {dec.action}{extra} — {dec.reason}",
                 flush=True,
             )
         if args.once and not cycle.decisions:

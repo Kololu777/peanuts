@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import signal
 import subprocess
 import sys
 import threading
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,7 +32,7 @@ MAX_POLL_STATE_ENTRIES = 1000
 
 @dataclass(frozen=True)
 class PollDecision:
-    """Per-PR evaluation outcome during a single poll cycle."""
+    """Per-PR or watched-branch evaluation outcome during a single poll cycle."""
 
     pr_number: int
     head_sha: str
@@ -39,6 +41,7 @@ class PollDecision:
     reason: str
     run_id: str | None = None
     overall: str | None = None
+    branch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,10 @@ class PollStateStore:
     def key_for(repository: str, pr_number: int, head_sha: str) -> str:
         return f"{repository.lower()}#{pr_number}:{head_sha.lower()}"
 
+    @staticmethod
+    def key_for_branch(repository: str, branch: str, head_sha: str) -> str:
+        return f"{repository.lower()}@branch:{branch}:{head_sha.lower()}"
+
     def _load(self) -> None:
         if not self.path.is_file():
             return
@@ -82,17 +89,11 @@ class PollStateStore:
     def has_processed(self, repository: str, pr_number: int, head_sha: str) -> bool:
         return self.key_for(repository, pr_number, head_sha) in self._entries
 
-    def mark_processed(
-        self,
-        repository: str,
-        pr_number: int,
-        head_sha: str,
-        *,
-        run_id: str,
-        overall: str,
-    ) -> None:
-        k = self.key_for(repository, pr_number, head_sha)
-        self._entries[k] = {
+    def has_processed_branch(self, repository: str, branch: str, head_sha: str) -> bool:
+        return self.key_for_branch(repository, branch, head_sha) in self._entries
+
+    def _record_key(self, key: str, *, run_id: str, overall: str) -> None:
+        self._entries[key] = {
             "run_id": run_id,
             "overall": overall,
             "recorded_at": datetime.now(UTC).isoformat(),
@@ -103,6 +104,28 @@ class PollStateStore:
             for old_key in list(self._entries.keys())[:excess]:
                 self._entries.pop(old_key, None)
         self._save()
+
+    def mark_processed(
+        self,
+        repository: str,
+        pr_number: int,
+        head_sha: str,
+        *,
+        run_id: str,
+        overall: str,
+    ) -> None:
+        self._record_key(self.key_for(repository, pr_number, head_sha), run_id=run_id, overall=overall)
+
+    def mark_processed_branch(
+        self,
+        repository: str,
+        branch: str,
+        head_sha: str,
+        *,
+        run_id: str,
+        overall: str,
+    ) -> None:
+        self._record_key(self.key_for_branch(repository, branch, head_sha), run_id=run_id, overall=overall)
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -451,9 +474,193 @@ def poll_once(
                 )
             )
 
+    pr_checked_count = len(decisions)
+
+    # Also poll any configured trusted branches (e.g. `main`) for post-merge CI & baseline updates.
+    if cfg.github.watch_branches:
+        repo_allowed = bool(cfg.security.allowed_repos) and any(
+            fnmatch.fnmatchcase(repository.lower(), pat.lower()) for pat in cfg.security.allowed_repos
+        )
+        for branch in cfg.github.watch_branches:
+            if not repo_allowed:
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha="",
+                        pr_author=f"branch:{branch}",
+                        action="skipped_unauthorized",
+                        reason=f"Repository {repository!r} is not in [security].allowed_repos.",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            encoded_branch = urllib.parse.quote(branch, safe="")
+            br_cmd = ["gh", "api", f"repos/{repository}/branches/{encoded_branch}"]
+            b_rc, b_out, b_err = gh_runner(br_cmd, 20.0)
+            if b_rc != 0:
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha="",
+                        pr_author=f"branch:{branch}",
+                        action="error",
+                        reason=f"Failed to query branch {branch!r} (`gh api` exit {b_rc}): {b_err.strip()}",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            try:
+                br_payload = json.loads(b_out) if b_out.strip() else {}
+            except json.JSONDecodeError as exc:
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha="",
+                        pr_author=f"branch:{branch}",
+                        action="error",
+                        reason=f"Invalid JSON from GitHub branch API for {branch!r}: {exc}",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            commit_obj = br_payload.get("commit") if isinstance(br_payload, dict) else None
+            branch_sha = str(commit_obj.get("sha") or "").strip() if isinstance(commit_obj, dict) else ""
+            if not VALID_FULL_SHA_RE.match(branch_sha):
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha=branch_sha,
+                        pr_author=f"branch:{branch}",
+                        action="error",
+                        reason=f"GitHub branch API returned invalid commit SHA for {branch!r}: {branch_sha!r}",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            if state_store.has_processed_branch(repository, branch, branch_sha):
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha=branch_sha,
+                        pr_author=f"branch:{branch}",
+                        action="skipped_seen",
+                        reason="Already processed in local poll state.",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            if dry_run:
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha=branch_sha,
+                        pr_author=f"branch:{branch}",
+                        action="dry_run",
+                        reason=f"Watched branch {branch!r} has new commit {branch_sha[:7]}.",
+                        branch=branch,
+                    )
+                )
+                continue
+
+            try:
+                # Best-effort sync of `origin/<branch>` so both snapshot checkout and `jobs_from_repo`
+                # immediately see the newly merged commit on this branch.
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                        "fetch",
+                        "--no-tags",
+                        "origin",
+                        f"refs/heads/{branch}:refs/remotes/origin/{branch}",
+                    ],
+                    cwd=repo_root,
+                    env=_git_env(),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30.0,
+                    check=False,
+                )
+                run_cfg = cfg
+                if cfg.jobs_from_repo is not None:
+                    if cfg.jobs_ref.startswith("origin/"):
+                        ref_branch = cfg.jobs_ref[len("origin/") :]
+                        if ref_branch and ref_branch != branch and not ref_branch.startswith("-"):
+                            subprocess.run(
+                                ["git", "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "origin", ref_branch],
+                                cwd=repo_root,
+                                env=_git_env(),
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                                timeout=30.0,
+                                check=False,
+                            )
+                    run_cfg = resolve_repo_jobs(cfg, repo_root=repo_root, use_working_tree=False)
+
+                target_ref = branch_sha
+                if fetch_fn is not None:
+                    target_ref = fetch_fn(repo_root, branch_sha, None)
+
+                summary = run_ci(
+                    run_cfg,
+                    repo_root=repo_root,
+                    checkout_mode_override="snapshot",
+                    commit_ref=target_ref,
+                    trigger=None,
+                    verify_github_trigger=False,
+                    report_github=report_github,
+                    comment_pr=False,
+                    github_repo=repository,
+                    github_sha=branch_sha,
+                    github_pr_number=None,
+                    base_ref=None,
+                    save_baseline_name=branch,
+                    dry_run=False,
+                    executor=executor,
+                    gh_status_runner=gh_runner,
+                )
+                state_store.mark_processed_branch(
+                    repository,
+                    branch,
+                    branch_sha,
+                    run_id=summary.run_id,
+                    overall=summary.overall,
+                )
+                if on_summary is not None:
+                    on_summary(summary)
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha=branch_sha,
+                        pr_author=f"branch:{branch}",
+                        action="ran",
+                        reason=f"Watched branch {branch!r} updated.",
+                        run_id=summary.run_id,
+                        overall=summary.overall,
+                        branch=branch,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - isolate per-branch failures so other branches/PRs continue
+                decisions.append(
+                    PollDecision(
+                        pr_number=0,
+                        head_sha=branch_sha,
+                        pr_author=f"branch:{branch}",
+                        action="error",
+                        reason=str(exc),
+                        branch=branch,
+                    )
+                )
+
     return PollCycleResult(
         repository=repository,
-        checked_prs=len(decisions),
+        checked_prs=pr_checked_count,
         decisions=tuple(decisions),
     )
 

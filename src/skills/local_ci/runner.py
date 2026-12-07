@@ -592,6 +592,50 @@ def _build_tester_pr_markdown(
     return proc.stdout.strip(), covered_jobs
 
 
+def _sanitize_baseline_name(raw_name: str) -> str | None:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw_name.strip()).strip(".-")[:64]
+    if not cleaned:
+        return None
+    return cleaned
+
+
+def _save_tester_baseline(
+    *,
+    repo_root: Path,
+    coverage_artifacts: Sequence[tuple[str, Path]],
+    baseline_name: str,
+) -> tuple[bool, str]:
+    """Save a repo-scoped coverage baseline via the standalone `pter` CLI (zero cross-package Python imports)."""
+    safe_name = _sanitize_baseline_name(baseline_name)
+    if not safe_name or not coverage_artifacts:
+        return False, "invalid baseline name or no coverage artifacts"
+
+    pter_bin = shutil.which("pter") or shutil.which("peanuts-tester")
+    base_cmd: list[str] = [pter_bin] if pter_bin else [sys.executable, "-m", "skills.tester"]
+    cmd = [*base_cmd, "coverage", "--root", str(repo_root), "--no-repo-config", "--allow-no-tests"]
+    for _name, cpath in coverage_artifacts:
+        cmd.extend(["--from", str(cpath)])
+    cmd.extend(["--save-baseline", safe_name, "--format", "compact"])
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30.0,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return False, str(exc)
+    if proc.returncode not in (0, 1):
+        detail = proc.stderr.strip() or f"exit {proc.returncode}"
+        return False, detail
+    return True, safe_name
+
+
 def _collect_changed_files(
     repo_root: Path,
     *,
@@ -645,6 +689,7 @@ def run_ci(
     github_sha: str | None = None,
     github_pr_number: int | None = None,
     base_ref: str | None = None,
+    save_baseline_name: str | None = None,
     dry_run: bool = False,
     host_env: Mapping[str, str] | None = None,
     executor: CommandExecutor = default_command_executor,
@@ -1273,6 +1318,24 @@ def run_ci(
         else:
             warnings.append(comment_outcome.detail)
             pr_comment_reported = f"error: {comment_outcome.detail}"
+
+    if (
+        not dry_run
+        and checkout_mode != "working_tree"
+        and overall == "passed"
+        and cfg.github.pr_comment_use_tester
+        and save_baseline_name
+        and collected_cov_files
+    ):
+        job_order = {j.name: i for i, j in enumerate(jobs_to_run)}
+        ordered_covs = sorted(collected_cov_files, key=lambda pair: job_order.get(pair[0], 999))
+        saved_ok, saved_detail = _save_tester_baseline(
+            repo_root=resolved_repo_root,
+            coverage_artifacts=ordered_covs,
+            baseline_name=save_baseline_name,
+        )
+        if not saved_ok:
+            warnings.append(f"Skipped saving tester baseline {save_baseline_name!r}: {saved_detail}")
 
     return RunSummary(
         run_id=run_id,
