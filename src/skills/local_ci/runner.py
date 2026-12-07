@@ -604,6 +604,7 @@ def _save_tester_baseline(
     repo_root: Path,
     coverage_artifacts: Sequence[tuple[str, Path]],
     baseline_name: str,
+    commit_sha: str | None = None,
 ) -> tuple[bool, str]:
     """Save a repo-scoped coverage baseline via the standalone `pter` CLI (zero cross-package Python imports)."""
     safe_name = _sanitize_baseline_name(baseline_name)
@@ -615,6 +616,8 @@ def _save_tester_baseline(
     cmd = [*base_cmd, "coverage", "--root", str(repo_root), "--no-repo-config", "--allow-no-tests"]
     for _name, cpath in coverage_artifacts:
         cmd.extend(["--from", str(cpath)])
+    if commit_sha and commit_sha.strip():
+        cmd.extend(["--commit-sha", commit_sha.strip()])
     cmd.extend(["--save-baseline", safe_name, "--format", "compact"])
     try:
         proc = subprocess.run(
@@ -1333,6 +1336,7 @@ def run_ci(
             repo_root=resolved_repo_root,
             coverage_artifacts=ordered_covs,
             baseline_name=save_baseline_name,
+            commit_sha=resolved_sha,
         )
         if not saved_ok:
             warnings.append(f"Skipped saving tester baseline {save_baseline_name!r}: {saved_detail}")

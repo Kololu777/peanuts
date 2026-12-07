@@ -211,6 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p_cov.add_argument("--allow-no-tests", action="store_true", help="Exit 0 (skipped) when 0 tests are collected")
         p_cov.add_argument("--timeout", type=int, default=None, help="Override execution timeout in seconds")
+        p_cov.add_argument(
+            "--commit-sha",
+            dest="commit_sha",
+            default=None,
+            help="Explicit commit SHA to record on ingested coverage reports and saved baselines",
+        )
         _add_trust_flags(p_cov, with_local_bin=True)
         _add_coverage_gate_flags(p_cov)
         _add_common_output_flags(p_cov, default_fmt="json")
@@ -430,6 +436,7 @@ def _cmd_coverage(args: argparse.Namespace, extra_args: Sequence[str]) -> int:
             fail_under=fail_under,
             diff_fail_under=diff_fail_under,
             allow_no_tests=True,
+            commit_sha=args.commit_sha,
         )
         return _emit_and_cache(args, report)
 

@@ -1943,12 +1943,14 @@ def test_pr_comment_redacts_tester_credentials_and_preserves_unexplained_failure
 def test_poller_watch_branches_runs_ci_saves_main_baseline_and_deduplicates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import skills.local_ci.runner as local_ci_runner
     from skills.local_ci.config import LocalCIConfigError
     from skills.local_ci.poller import PollStateStore, poll_once
 
     state_dir = tmp_path / "tester-state"
     monkeypatch.setenv("PEANUTS_TESTER_CACHE_DIR", str(tmp_path / "tester-cache"))
     monkeypatch.setenv("PEANUTS_TESTER_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(local_ci_runner.shutil, "which", lambda _name: None)
 
     # Reject invalid watch_branches names in config
     with pytest.raises(LocalCIConfigError, match="watch_branches"):
@@ -1960,7 +1962,8 @@ def test_poller_watch_branches_runs_ci_saves_main_baseline_and_deduplicates(
         )
 
     repo = tmp_path / "watch_branch_repo"
-    head_sha = _init_git_repo(repo)
+    old_head_sha = _init_git_repo(repo)
+    subprocess.run(["git", "checkout", "-b", "advanced"], cwd=repo, check=True)
     (repo / "src").mkdir()
     (repo / "src" / "m.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
@@ -1968,6 +1971,9 @@ def test_poller_watch_branches_runs_ci_saves_main_baseline_and_deduplicates(
     head_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
+    # Leave local checkout HEAD at the older commit so we verify the saved baseline records `head_sha`, not `old_head_sha`!
+    subprocess.run(["git", "checkout", "main"], cwd=repo, check=True)
+    assert head_sha != old_head_sha
 
     cfg = parse_config_dict(
         {
@@ -2045,12 +2051,13 @@ def test_poller_watch_branches_runs_ci_saves_main_baseline_and_deduplicates(
     assert status_posts and all(head_sha in p for p in status_posts)
     assert comment_posts == []
 
-    # Verify `pter` saved the `main` baseline at 100.0%
+    # Verify `pter` saved the `main` baseline at 100.0% with the tested commit SHA (not stale local HEAD!)
     baseline_files = list(state_dir.rglob("main.json"))
     assert len(baseline_files) == 1
     saved_snap = json.loads(baseline_files[0].read_text(encoding="utf-8"))
     assert saved_snap["name"] == "main"
     assert saved_snap["line_rate"] == 100.0
+    assert saved_snap["commit_sha"] == head_sha
 
     # Cycle 2: same SHA on `main` is deduplicated as `skipped_seen`
     res2 = poll_once(

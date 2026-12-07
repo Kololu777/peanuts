@@ -1100,6 +1100,7 @@ def ingest_artifacts(
     diff_fail_under: float | None = None,
     allow_no_tests: bool = True,
     state_dir: Path | None = None,
+    commit_sha: str | None = None,
 ) -> UnifiedTestReport:
     """Convert existing JUnit XML and/or Cobertura/LCOV/JSON files into a UnifiedTestReport without re-running tests."""
     start = time.monotonic()
@@ -1240,12 +1241,13 @@ def ingest_artifacts(
     status, err_msg = decide_overall_status(suites, numbered_failures, enriched_cov, selection=sel)
     summary = build_tests_summary(suites, numbered_failures, duration_ms=elapsed)
 
+    resolved_commit = commit_sha.strip() if commit_sha and commit_sha.strip() else resolve_git_head_sha(root)
     return UnifiedTestReport(
         schema_version=SCHEMA_VERSION,
         tool_version=TOOL_VERSION,
         generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         root=str(root.resolve()),
-        commit_sha=resolve_git_head_sha(root),
+        commit_sha=resolved_commit,
         status=status,
         config_sources=("ingest",),
         error_message=err_msg,
