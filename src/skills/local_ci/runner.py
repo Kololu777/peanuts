@@ -9,17 +9,19 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from skills.local_ci.config import JobSpec, LocalCIConfig
-from skills.local_ci.coverage_parser import CoverageParseError, parse_cobertura_coverage_xml
+from skills.local_ci.config import JobSpec, LocalCIConfig, is_path_inside
+from skills.local_ci.coverage_parser import MAX_COVERAGE_XML_BYTES, CoverageParseError, parse_cobertura_coverage_xml
 from skills.local_ci.github_reporter import (
     CommitState,
     GHStatusRunner,
@@ -411,6 +413,185 @@ def _prepare_job_command(
     )
 
 
+def _copy_safe_workspace_artifact(
+    workspace_dir: Path,
+    relative_path: str,
+    dest_path: Path,
+) -> Path | None:
+    """Safely copy an XML artifact out of an isolated job workspace (O_NOFOLLOW, no symlink escape, 32MiB cap)."""
+    rel = Path(relative_path)
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    ws_resolved = workspace_dir.expanduser().resolve()
+    cur = ws_resolved
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return None
+    if not is_path_inside(cur, ws_resolved) or not cur.is_file():
+        return None
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(cur, flags)
+    except OSError:
+        return None
+    fd_owned = True
+    try:
+        st = os.fstat(fd)
+        if st.st_size > MAX_COVERAGE_XML_BYTES:
+            return None
+        fd_owned = False
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(MAX_COVERAGE_XML_BYTES + 1)
+    finally:
+        if fd_owned:
+            os.close(fd)
+    if len(data) > MAX_COVERAGE_XML_BYTES:
+        return None
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    out_fd = os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(out_fd, "wb") as out_fh:
+        out_fh.write(data)
+    return dest_path
+
+
+def _resolve_diff_base_ref(repo_root: Path, base_ref: str | None) -> str | None:
+    if not base_ref:
+        return None
+    base_clean = base_ref.strip()
+    if not base_clean or base_clean.startswith("-"):
+        return None
+    git_env = _git_env()
+    candidates = [f"origin/{base_clean}", base_clean] if not base_clean.startswith("origin/") else [base_clean]
+    for cand in candidates:
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"],
+                cwd=repo_root,
+                env=git_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5.0,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if proc.returncode == 0:
+            return cand
+    return None
+
+
+_JUNIT_FORBIDDEN_XML_RE = re.compile(r"<!\s*(?:ENTITY\b|DOCTYPE\b[^>]*\[)", re.IGNORECASE)
+
+
+def _junit_has_failures(junit_path: Path) -> bool:
+    """Return True only when `junit_path` safely parses and contains at least one `<failure>` or `<error>` testcase."""
+    try:
+        raw = junit_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if not raw.strip() or _JUNIT_FORBIDDEN_XML_RE.search(raw):
+        return False
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return False
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+        if tag == "testcase":
+            for child in el:
+                ctag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+                if ctag in ("failure", "error"):
+                    return True
+    return False
+
+
+def _build_tester_pr_markdown(
+    *,
+    repo_root: Path,
+    junit_artifacts: Sequence[tuple[str, Path]],
+    coverage_artifacts: Sequence[tuple[str, Path]],
+    base_ref: str | None,
+    head_sha: str | None = None,
+) -> tuple[str | None, tuple[str, ...]]:
+    """Build a structured PR Markdown section via the standalone `pter` CLI (zero cross-package Python imports)."""
+    if not junit_artifacts and not coverage_artifacts:
+        return None, ()
+
+    pter_bin = shutil.which("pter") or shutil.which("peanuts-tester")
+    base_cmd: list[str] = [pter_bin] if pter_bin else [sys.executable, "-m", "skills.tester"]
+
+    resolved_base = _resolve_diff_base_ref(repo_root, base_ref)
+    diff_spec = (
+        f"{resolved_base}...{head_sha.strip()}"
+        if resolved_base and head_sha and head_sha.strip() and ".." not in resolved_base
+        else resolved_base
+    )
+
+    baseline_candidate: str | None = None
+    if coverage_artifacts and base_ref:
+        raw_b = base_ref.strip()
+        if raw_b.startswith("origin/"):
+            raw_b = raw_b[len("origin/") :]
+        if raw_b and not raw_b.startswith("-") and all(c.isalnum() or c in "._-" for c in raw_b) and len(raw_b) <= 64:
+            baseline_candidate = raw_b
+
+    def _run_pter(diff_arg: str | None, baseline_arg: str | None) -> subprocess.CompletedProcess[str] | None:
+        if coverage_artifacts:
+            cmd = [*base_cmd, "coverage", "--root", str(repo_root), "--no-repo-config", "--allow-no-tests"]
+            for _name, cpath in coverage_artifacts:
+                cmd.extend(["--from", str(cpath)])
+            for _name, jpath in junit_artifacts:
+                cmd.extend(["--junit", str(jpath)])
+            if diff_arg:
+                cmd.extend(["--diff", diff_arg, "--changed-only"])
+            if baseline_arg:
+                cmd.extend(["--compare-baseline", baseline_arg])
+            cmd.extend(["--max-failures", "25", "--max-files", "25", "--format", "md"])
+        else:
+            cmd = [*base_cmd, "pytest", "--root", str(repo_root), "--allow-no-tests"]
+            for _name, jpath in junit_artifacts:
+                cmd.extend(["--from", str(jpath)])
+            cmd.extend(["--max-failures", "25", "--format", "md"])
+        try:
+            return subprocess.run(
+                cmd,
+                cwd=repo_root,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30.0,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+
+    attempts: list[tuple[str | None, str | None]] = []
+    for pair in (
+        (diff_spec, baseline_candidate),
+        (diff_spec, None),
+        (None, baseline_candidate),
+        (None, None),
+    ):
+        if pair not in attempts:
+            attempts.append(pair)
+
+    proc: subprocess.CompletedProcess[str] | None = None
+    for d_arg, b_arg in attempts:
+        proc = _run_pter(d_arg, b_arg)
+        if proc is not None and proc.returncode in (0, 1) and proc.stdout.strip():
+            break
+    if proc is None or proc.returncode not in (0, 1) or not proc.stdout.strip():
+        return None, ()
+
+    covered_jobs = tuple(name for name, jpath in junit_artifacts if _junit_has_failures(jpath))
+    return proc.stdout.strip(), covered_jobs
+
+
 def _collect_changed_files(
     repo_root: Path,
     *,
@@ -634,11 +815,32 @@ def run_ci(
         results: list[JobResult] = []
         failed_jobs: set[str] = set()
         collected_coverage: CoverageSummary | None = None
+        collected_junits: list[tuple[str, Path]] = []
+        collected_cov_files: list[tuple[str, Path]] = []
 
         def _maybe_collect_coverage(job: JobSpec, job_ws: Path) -> None:
             nonlocal collected_coverage
-            if not job.coverage_xml or not job_ws.exists():
+            if not job_ws.exists():
                 return
+            if job.junit_xml:
+                saved_junit = _copy_safe_workspace_artifact(
+                    job_ws,
+                    job.junit_xml,
+                    run_log_dir / f"{job.name}.junit.xml",
+                )
+                if saved_junit is not None:
+                    with state_lock:
+                        collected_junits.append((job.name, saved_junit))
+            if not job.coverage_xml:
+                return
+            saved_cov = _copy_safe_workspace_artifact(
+                job_ws,
+                job.coverage_xml,
+                run_log_dir / f"{job.name}.coverage.xml",
+            )
+            if saved_cov is not None:
+                with state_lock:
+                    collected_cov_files.append((job.name, saved_cov))
             try:
                 cov = parse_cobertura_coverage_xml(job_ws, job.coverage_xml, job_name=job.name)
             except CoverageParseError as exc:
@@ -1027,12 +1229,28 @@ def run_ci(
             base_ref=effective_base_ref,
             head_sha=resolved_sha,
         )
+        tester_md: str | None = None
+        junit_covered: tuple[str, ...] = ()
+        if cfg.github.pr_comment_use_tester:
+            # Preserve job declaration order for deterministic PR report tables.
+            job_order = {j.name: i for i, j in enumerate(jobs_to_run)}
+            ordered_junits = sorted(collected_junits, key=lambda pair: job_order.get(pair[0], 999))
+            ordered_covs = sorted(collected_cov_files, key=lambda pair: job_order.get(pair[0], 999))
+            tester_md, junit_covered = _build_tester_pr_markdown(
+                repo_root=resolved_repo_root,
+                junit_artifacts=ordered_junits,
+                coverage_artifacts=ordered_covs,
+                base_ref=effective_base_ref,
+                head_sha=resolved_sha,
+            )
         comment_body = format_pr_comment_markdown(
             prelim_summary,
             marker=cfg.github.pr_comment_marker,
             changed_files=changed_files,
             include_failure_logs=cfg.github.pr_comment_include_failure_logs,
             max_log_chars=cfg.github.pr_comment_max_log_chars,
+            tester_markdown=tester_md,
+            junit_covered_jobs=junit_covered,
         )
         comment_outcome = (
             upsert_pr_comment(

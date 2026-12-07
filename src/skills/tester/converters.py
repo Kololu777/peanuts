@@ -36,6 +36,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*"), r"\1[REDACTED_TOKEN]"),
+    (re.compile(r"(?i)(x-access-token:)[^\s@\"']+"), r"\1[REDACTED_TOKEN]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
 )
 
@@ -74,6 +76,7 @@ class ParsedTests:
     tests_errors: int
     tests_skipped: int
     failures: list[TestCaseFailure]
+    duration_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +319,14 @@ def convert_junit_xml(raw_output: str, _stderr: str, ctx: ConverterContext) -> P
     failed = 0
     errors = 0
     skipped = 0
+    testcase_dur_ms_sum = 0
     failures: list[TestCaseFailure] = []
+
+    suite_dur_ms = _safe_duration_ms(root_el.attrib.get("time"))
+    if suite_dur_ms == 0 and root_tag == "testsuites":
+        suite_dur_ms = sum(
+            _safe_duration_ms(ch.attrib.get("time")) for ch in root_el if _strip_xml_ns(ch.tag) == "testsuite"
+        )
 
     testcases = [el for el in root_el.iter() if _strip_xml_ns(el.tag) == "testcase"]
     for tc in testcases:
@@ -327,6 +337,7 @@ def convert_junit_xml(raw_output: str, _stderr: str, ctx: ConverterContext) -> P
         line_attr = _safe_nonneg_int(tc.attrib.get("line"))
         line_num: int | None = line_attr if line_attr > 0 else None
         dur_ms = _safe_duration_ms(tc.attrib.get("time"))
+        testcase_dur_ms_sum += dur_ms
 
         err_el = next((c for c in tc if _strip_xml_ns(c.tag) == "error"), None)
         fail_el = next((c for c in tc if _strip_xml_ns(c.tag) == "failure"), None)
@@ -400,6 +411,7 @@ def convert_junit_xml(raw_output: str, _stderr: str, ctx: ConverterContext) -> P
         tests_errors=errors,
         tests_skipped=skipped,
         failures=failures,
+        duration_ms=suite_dur_ms if suite_dur_ms > 0 else testcase_dur_ms_sum,
     )
 
 

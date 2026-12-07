@@ -16,7 +16,9 @@ from typing import Literal
 from .models import (
     BaselineSnapshot,
     ConfigError,
+    CoverageReport,
     DoctorEntry,
+    FileCoverageEntry,
     FormatError,
     OutputFormat,
     TesterConfig,
@@ -27,6 +29,7 @@ from .runner import sort_coverage_files_for_display
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
 _CONTROL_AND_BIDI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 _BACKTICK_RUN_RE = re.compile(r"`+")
+_LONG_HEX_SHA_RE = re.compile(r"\b([0-9a-f]{40}|[0-9a-f]{64})\b", re.IGNORECASE)
 
 
 def _sanitize_text(text: str) -> str:
@@ -60,6 +63,69 @@ def _escape_md_cell(text: str) -> str:
 def _format_signed_delta(delta: float) -> str:
     sign = "+" if delta >= 0.0 else ""
     return f"{sign}{delta:.2f}%"
+
+
+def _format_duration_md(duration_ms: int) -> str:
+    if duration_ms >= 1000:
+        return f"{duration_ms / 1000.0:.1f}s"
+    return f"{duration_ms}ms"
+
+
+def _coverage_badge(rate: float) -> str:
+    if rate >= 90.0:
+        return "🟢"
+    if rate >= 75.0:
+        return "🟡"
+    return "🔴"
+
+
+def _coverage_bar(rate: float, width: int = 10) -> str:
+    clamped = max(0.0, min(100.0, rate))
+    filled = round((clamped / 100.0) * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _shorten_diff_ref(ref: str) -> str:
+    return _LONG_HEX_SHA_RE.sub(lambda m: m.group(1)[:7], ref)
+
+
+def _directory_group_key(path: str) -> str:
+    parts = [p for p in path.replace("\\", "/").split("/") if p and p != "."]
+    if len(parts) <= 1:
+        return "."
+    if len(parts) == 2:
+        return parts[0]
+    if parts[0] == "src" and len(parts) >= 4:
+        return f"{parts[0]}/{parts[1]}/{parts[2]}"
+    return f"{parts[0]}/{parts[1]}"
+
+
+def _aggregate_directory_coverage(
+    files: Sequence[FileCoverageEntry],
+    *,
+    max_dirs: int = 25,
+) -> tuple[list[tuple[str, int, int, int, int, int]], int]:
+    buckets: dict[str, list[int]] = {}
+    for fc in files:
+        key = _directory_group_key(fc.path)
+        acc = buckets.setdefault(key, [0, 0, 0, 0, 0])
+        acc[0] += 1
+        acc[1] += fc.lines_covered
+        acc[2] += fc.lines_valid
+        acc[3] += fc.branches_covered
+        acc[4] += fc.branches_valid
+
+    rows: list[tuple[str, int, int, int, int, int]] = [
+        (key, v[0], v[1], v[2], v[3], v[4]) for key, v in buckets.items() if v[2] > 0
+    ]
+    rows.sort(
+        key=lambda r: (
+            (r[2] / r[3]) if r[3] > 0 else 1.0,
+            -(r[3] - r[2]),
+            r[0],
+        )
+    )
+    return rows[:max_dirs], len(rows)
 
 
 def apply_view_limits(
@@ -213,7 +279,11 @@ def render_compact(
     return "\n".join(lines) + "\n"
 
 
-def render_markdown(report: UnifiedTestReport) -> str:
+def render_markdown(
+    report: UnifiedTestReport,
+    *,
+    full_coverage: CoverageReport | None = None,
+) -> str:
     """PR-comment-ready Markdown renderer with full table/code-span escaping."""
     ts = report.tests_summary
     icon = "✅" if report.status == "passed" else ("⏭️" if report.status == "skipped" else "❌")
@@ -226,7 +296,7 @@ def render_markdown(report: UnifiedTestReport) -> str:
             f"Mode: {mode_label} | "
             f"Tests: **{ts.tests_passed}** passed, **{ts.tests_failed}** failed, "
             f"**{ts.tests_errors}** error, {ts.tests_skipped} skipped (total {ts.tests_total}) | "
-            f"Duration: `{ts.duration_ms}ms`"
+            f"Duration: `{_format_duration_md(ts.duration_ms)}`"
         ),
         "",
     ]
@@ -250,7 +320,7 @@ def render_markdown(report: UnifiedTestReport) -> str:
         note = _escape_md_cell(s.error_message) if s.error_message else "-"
         lines.append(
             f"| {_md_code_span(s.id)} | {_md_code_span(s.tool)} | `{s.status}` | `{s.reason}` | "
-            f"{exit_str} | {counts} | {s.duration_ms}ms | {note} |"
+            f"{exit_str} | {counts} | `{_format_duration_md(s.duration_ms)}` | {note} |"
         )
 
     if report.failures:
@@ -274,24 +344,60 @@ def render_markdown(report: UnifiedTestReport) -> str:
 
     cov = report.coverage
     if cov is not None:
+        source_cov = full_coverage if full_coverage is not None else cov
+        has_baseline = cov.baseline is not None
         lines.extend(["", "### Coverage Summary", ""])
-        line_part = f"**Line**: `{cov.line_rate:.2f}%` ({cov.lines_covered:,} / {cov.lines_valid:,})"
+        if has_baseline:
+            lines.extend(
+                [
+                    "| Metric | Coverage | Covered / Total | Progress | Delta |",
+                    "| --- | ---: | ---: | --- | ---: |",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "| Metric | Coverage | Covered / Total | Progress |",
+                    "| --- | ---: | ---: | --- |",
+                ]
+            )
+
+        line_delta_cell = ""
         if cov.baseline is not None:
             b = cov.baseline
-            line_part += f" (`{_format_signed_delta(b.line_rate_delta)}` vs {_md_code_span(b.name)})"
-        parts = [line_part]
+            line_delta_cell = f" | `{_format_signed_delta(b.line_rate_delta)}` vs {_md_code_span(b.name)}"
+        lines.append(
+            f"| **Line** | {_coverage_badge(cov.line_rate)} `{cov.line_rate:.2f}%` | "
+            f"`{cov.lines_covered:,} / {cov.lines_valid:,}` | `{_coverage_bar(cov.line_rate)}`{line_delta_cell} |"
+        )
+
         if cov.branch_rate is not None:
-            br_part = f"**Branch**: `{cov.branch_rate:.2f}%` ({cov.branches_covered:,} / {cov.branches_valid:,})"
-            if cov.baseline is not None and cov.baseline.branch_rate_delta is not None:
-                br_part += f" (`{_format_signed_delta(cov.baseline.branch_rate_delta)}`)"
-            parts.append(br_part)
+            br_delta_cell = ""
+            if cov.baseline is not None:
+                br_d = cov.baseline.branch_rate_delta
+                br_delta_cell = f" | `{_format_signed_delta(br_d)}`" if br_d is not None else " | -"
+            lines.append(
+                f"| **Branch** | {_coverage_badge(cov.branch_rate)} `{cov.branch_rate:.2f}%` | "
+                f"`{cov.branches_covered:,} / {cov.branches_valid:,}` | "
+                f"`{_coverage_bar(cov.branch_rate)}`{br_delta_cell} |"
+            )
+
         if cov.diff is not None:
             d = cov.diff
-            parts.append(
-                f"**Diff** ({_md_code_span(d.base_ref)}): `{d.line_rate:.2f}%` "
-                f"({d.lines_covered:,} / {d.lines_valid:,} across {d.measured_files} file{'s' if d.measured_files != 1 else ''})"
-            )
-        lines.append("- " + " | ".join(parts))
+            short_ref = _shorten_diff_ref(d.base_ref)
+            diff_delta_cell = " | -" if has_baseline else ""
+            files_lbl = f"{d.measured_files} file{'s' if d.measured_files != 1 else ''}"
+            if d.lines_valid == 0:
+                lines.append(
+                    f"| **Diff** ({_md_code_span(short_ref)}) | ⚪ `N/A` | "
+                    f"`0 / 0` ({files_lbl}) | `──────────`{diff_delta_cell} |"
+                )
+            else:
+                lines.append(
+                    f"| **Diff** ({_md_code_span(short_ref)}) | {_coverage_badge(d.line_rate)} `{d.line_rate:.2f}%` | "
+                    f"`{d.lines_covered:,} / {d.lines_valid:,}` ({files_lbl}) | "
+                    f"`{_coverage_bar(d.line_rate)}`{diff_delta_cell} |"
+                )
 
         if cov.diff is not None:
             diff_files = [fc for fc in cov.files if fc.diff_added_lines is not None]
@@ -307,7 +413,11 @@ def render_markdown(report: UnifiedTestReport) -> str:
                 )
                 for fc in diff_files:
                     d_cov_str = f"{fc.diff_covered_lines} / {fc.diff_added_lines}"
-                    d_rate_str = f"`{fc.diff_line_rate:.1f}%`" if fc.diff_line_rate is not None else "-"
+                    d_rate_str = (
+                        f"{_coverage_badge(fc.diff_line_rate)} `{fc.diff_line_rate:.1f}%`"
+                        if fc.diff_line_rate is not None
+                        else "-"
+                    )
                     lines.append(
                         f"| {_md_code_span(fc.path)} | {d_cov_str} | {d_rate_str} | "
                         f"{_md_code_span(fc.diff_missing_ranges or '-')} | `{fc.line_rate:.1f}%` | "
@@ -347,6 +457,80 @@ def render_markdown(report: UnifiedTestReport) -> str:
                     f"`{reg.current_line_rate:.2f}%` | `{_format_signed_delta(reg.delta)}` |"
                 )
 
+        dir_rows, dir_total = _aggregate_directory_coverage(source_cov.files, max_dirs=25)
+        if dir_rows:
+            show_branch_col = source_cov.branch_rate is not None
+            dir_summary_lbl = (
+                f"📁 Coverage by Directory ({len(dir_rows)} of {dir_total} directories)"
+                if dir_total > len(dir_rows)
+                else f"📁 Coverage by Directory ({dir_total} director{'ies' if dir_total != 1 else 'y'})"
+            )
+            lines.extend(["", "<details>", f"<summary>{dir_summary_lbl}</summary>", ""])
+            if show_branch_col:
+                lines.extend(
+                    [
+                        "| Directory | Files | Line % | Covered / Total | Branch % |",
+                        "| --- | ---: | ---: | ---: | ---: |",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        "| Directory | Files | Line % | Covered / Total |",
+                        "| --- | ---: | ---: | ---: |",
+                    ]
+                )
+            for d_key, f_cnt, l_cov, l_val, b_cov, b_val in dir_rows:
+                l_pct = (l_cov / l_val) * 100.0 if l_val > 0 else 100.0
+                row = (
+                    f"| {_md_code_span(d_key)} | {f_cnt} | {_coverage_badge(l_pct)} `{l_pct:.1f}%` | "
+                    f"`{l_cov:,} / {l_val:,}`"
+                )
+                if show_branch_col:
+                    b_cell = f"`{(b_cov / b_val) * 100.0:.1f}%`" if b_val > 0 else "-"
+                    row += f" | {b_cell}"
+                lines.append(row + " |")
+            lines.extend(["", "</details>"])
+
+        if cov.diff is not None:
+            all_uncov = [fc for fc in source_cov.files if fc.missing_lines]
+            if all_uncov:
+                all_uncov.sort(key=lambda fc: (fc.line_rate, -len(fc.missing_lines), fc.path))
+                top_uncov = all_uncov[:15]
+                show_branch_col = source_cov.branch_rate is not None
+                uncov_lbl = (
+                    f"📉 Lowest-Coverage Files (top {len(top_uncov)} of {len(all_uncov)} uncovered files)"
+                    if len(all_uncov) > len(top_uncov)
+                    else f"📉 Lowest-Coverage Files ({len(top_uncov)} uncovered file{'s' if len(top_uncov) != 1 else ''})"
+                )
+                lines.extend(["", "<details>", f"<summary>{uncov_lbl}</summary>", ""])
+                if show_branch_col:
+                    lines.extend(
+                        [
+                            "| File | Covered / Total | Line % | Branch % | Missing Lines |",
+                            "| --- | ---: | ---: | ---: | --- |",
+                        ]
+                    )
+                else:
+                    lines.extend(
+                        [
+                            "| File | Covered / Total | Line % | Missing Lines |",
+                            "| --- | ---: | ---: | --- |",
+                        ]
+                    )
+                for fc in top_uncov:
+                    br_cell = (
+                        f" `{fc.branch_rate:.1f}%` |"
+                        if (show_branch_col and fc.branch_rate is not None)
+                        else (" - |" if show_branch_col else "")
+                    )
+                    lines.append(
+                        f"| {_md_code_span(fc.path)} | `{fc.lines_covered} / {fc.lines_valid}` | "
+                        f"{_coverage_badge(fc.line_rate)} `{fc.line_rate:.1f}%` |{br_cell} "
+                        f"{_md_code_span(fc.missing_ranges)} |"
+                    )
+                lines.extend(["", "</details>"])
+
         if cov.files_truncated > 0:
             lines.extend(["", f"> Showing {cov.files_shown} of {cov.files_total} coverage files."])
 
@@ -374,7 +558,7 @@ def render_report(
         return render_json(view)
     if fmt == "compact":
         return render_compact(view, show_tracebacks=show_tracebacks)
-    return render_markdown(view)
+    return render_markdown(view, full_coverage=report.coverage)
 
 
 def render_list(config: TesterConfig, *, fmt: Literal["json", "text"]) -> str:

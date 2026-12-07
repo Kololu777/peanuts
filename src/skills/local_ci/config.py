@@ -182,6 +182,7 @@ _GITHUB_KEYS = frozenset(
         "pr_comment_marker",
         "pr_comment_include_failure_logs",
         "pr_comment_max_log_chars",
+        "pr_comment_use_tester",
     }
 )
 _VM_KEYS = frozenset({"command_prefix", "remote_workdir", "keep_remote_workdir", "use_ssh_agent"})
@@ -203,6 +204,7 @@ _JOB_KEYS = frozenset(
         "depends_on",
         "gpus",
         "coverage_xml",
+        "junit_xml",
         "enabled",
     }
 )
@@ -219,6 +221,7 @@ _REPO_JOB_KEYS = frozenset(
         "env",
         "depends_on",
         "coverage_xml",
+        "junit_xml",
         "enabled",
     }
 )
@@ -236,6 +239,7 @@ _JOB_OVERRIDE_KEYS = frozenset(
         "pass_env",
         "gpus",
         "coverage_xml",
+        "junit_xml",
         "enabled",
     }
 )
@@ -275,6 +279,7 @@ class GitHubReportConfig:
     pr_comment_marker: str = "peanuts-local-ci-summary"
     pr_comment_include_failure_logs: bool = False
     pr_comment_max_log_chars: int = 4000
+    pr_comment_use_tester: bool = False
 
 
 @dataclass(frozen=True)
@@ -307,6 +312,7 @@ class JobSpec:
     depends_on: tuple[str, ...] = ()
     gpus: str | None = None
     coverage_xml: str | None = None
+    junit_xml: str | None = None
     enabled: bool = True
 
 
@@ -327,6 +333,7 @@ class JobOverride:
     pass_env: tuple[str, ...] | None = None
     gpus: str | None = None
     coverage_xml: str | None = None
+    junit_xml: str | None = None
     enabled: bool | None = None
 
 
@@ -580,6 +587,7 @@ def parse_config_dict(
         pr_comment_marker=raw_marker,
         pr_comment_include_failure_logs=_bool_val(gh_tbl, "pr_comment_include_failure_logs", False, "github"),
         pr_comment_max_log_chars=raw_max_log_chars,
+        pr_comment_use_tester=_bool_val(gh_tbl, "pr_comment_use_tester", False, "github"),
     )
 
     vm_prefix = _str_list(vm_tbl.get("command_prefix"), "vm.command_prefix")
@@ -742,6 +750,7 @@ def _parse_job_list(
         raw_gpus = _opt_str(jtbl, "gpus", scope) if "gpus" in allowed_keys else None
         job_gpus = _validate_gpus(raw_gpus, f"{scope}.gpus") if raw_gpus is not None else runner.gpus
         coverage_xml = _validate_coverage_xml_path(_opt_str(jtbl, "coverage_xml", scope), scope)
+        junit_xml = _validate_coverage_xml_path(_opt_str(jtbl, "junit_xml", scope), scope)
 
         parsed_jobs.append(
             JobSpec(
@@ -778,6 +787,7 @@ def _parse_job_list(
                 depends_on=_str_list(jtbl.get("depends_on"), f"{scope}.depends_on"),
                 gpus=job_gpus,
                 coverage_xml=coverage_xml,
+                junit_xml=junit_xml,
                 enabled=_bool_val(jtbl, "enabled", True, scope),
             )
         )
@@ -823,6 +833,7 @@ def _parse_job_overrides(raw: object, *, vm: VMBackendConfig) -> tuple[JobOverri
         ov_cov = (
             _validate_coverage_xml_path(_opt_str(tbl, "coverage_xml", scope), scope) if "coverage_xml" in tbl else None
         )
+        ov_junit = _validate_coverage_xml_path(_opt_str(tbl, "junit_xml", scope), scope) if "junit_xml" in tbl else None
         ov_enabled = _bool_val(tbl, "enabled", True, scope) if "enabled" in tbl else None
 
         overrides.append(
@@ -840,6 +851,7 @@ def _parse_job_overrides(raw: object, *, vm: VMBackendConfig) -> tuple[JobOverri
                 pass_env=ov_pass_env,
                 gpus=ov_gpus,
                 coverage_xml=ov_cov,
+                junit_xml=ov_junit,
                 enabled=ov_enabled,
             )
         )
@@ -887,6 +899,7 @@ def apply_job_overrides(
                 pass_env=ov.pass_env if ov.pass_env is not None else cur.pass_env,
                 gpus=ov.gpus if ov.gpus is not None else cur.gpus,
                 coverage_xml=ov.coverage_xml if ov.coverage_xml is not None else cur.coverage_xml,
+                junit_xml=ov.junit_xml if ov.junit_xml is not None else cur.junit_xml,
                 enabled=ov.enabled if ov.enabled is not None else cur.enabled,
             )
         out.append(cur)

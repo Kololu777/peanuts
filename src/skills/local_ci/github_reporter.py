@@ -275,12 +275,17 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def _redact_log_for_pr_comment(text: str, *, max_chars: int) -> str:
-    """Strip ANSI codes, redact common credential patterns, and bound excerpt size safely."""
+def _redact_secrets_for_pr_comment(text: str) -> str:
+    """Strip ANSI codes and redact common credential patterns (tokens, x-access-token URLs, JWTs)."""
     cleaned = _ANSI_STRIP_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     for pat, repl in _SECRET_REDACTION_PATTERNS:
         cleaned = pat.sub(repl, cleaned)
-    cleaned = cleaned.strip("\n")
+    return cleaned
+
+
+def _redact_log_for_pr_comment(text: str, *, max_chars: int) -> str:
+    """Strip ANSI codes, redact common credential patterns, and bound excerpt size safely."""
+    cleaned = _redact_secrets_for_pr_comment(text).strip("\n")
     if len(cleaned) > max_chars:
         cleaned = "... (truncated) ...\n" + cleaned[-(max_chars - 24) :].lstrip("\n")
     return cleaned
@@ -300,11 +305,15 @@ def format_pr_comment_markdown(
     changed_files: Sequence[str] = (),
     include_failure_logs: bool = False,
     max_log_chars: int = 4000,
+    tester_markdown: str | None = None,
+    junit_covered_jobs: Sequence[str] = (),
 ) -> str:
     """Render a fixed-schema, injection-safe GitHub PR summary & coverage comment.
 
-    Raw stdout/stderr is omitted by default; when `include_failure_logs=True`, only failed jobs'
-    tail excerpts are included inside dynamically fenced, secret-redacted `<details>` blocks.
+    When `tester_markdown` (rendered by `skills.tester` / `pter` from JUnit & Cobertura XML) is
+    provided, it supplies structured failed-test tables and line-level diff/baseline coverage.
+    When `include_failure_logs=True`, failed jobs without structured JUnit coverage also include
+    redacted, dynamically fenced `<details>` failure excerpts.
     """
     overall_icon = "✅" if summary.overall == "passed" else "❌"
     overall_title = "Passed" if summary.overall == "passed" else "Failed"
@@ -325,47 +334,57 @@ def format_pr_comment_markdown(
             f"| `{_escape_md_code(j.name)}` | {_status_badge(j.status)} | `{j.duration_seconds:.1f}s` | `{rc}` |"
         )
 
-    cov = summary.coverage
-    if cov is not None:
-        lines.extend(["", "#### Coverage Summary", ""])
-        parts = [f"**Line**: `{cov.line_rate:.2f}%` ({cov.lines_covered:,} / {cov.lines_valid:,})"]
-        if cov.branch_rate is not None:
-            parts.append(f"**Branch**: `{cov.branch_rate:.2f}%` ({cov.branches_covered:,} / {cov.branches_valid:,})")
-        parts.append(f"source: `{_escape_md_code(cov.job_name)}`")
-        lines.append("- " + " | ".join(parts))
-
-        if changed_files and cov.files:
-            changed_norm = {p.strip().replace("\\", "/").lstrip("./") for p in changed_files if p.strip()}
-            matched = []
-            for fc in cov.files:
-                fpath = fc.path.replace("\\", "/").lstrip("./")
-                if fpath in changed_norm or any(c.endswith(f"/{fpath}") for c in changed_norm):
-                    matched.append(fc)
-
-            if matched:
-                lines.extend(
-                    [
-                        "",
-                        "<details open>",
-                        f"<summary>Changed Files Coverage ({len(matched)} file{'s' if len(matched) != 1 else ''})</summary>",
-                        "",
-                        "| File | Covered / Total | Coverage | Missing Lines |",
-                        "| --- | ---: | ---: | --- |",
-                    ]
+    if tester_markdown and tester_markdown.strip():
+        lines.extend(["", "---", "", _redact_secrets_for_pr_comment(tester_markdown.strip())])
+    else:
+        cov = summary.coverage
+        if cov is not None:
+            lines.extend(["", "#### Coverage Summary", ""])
+            parts = [f"**Line**: `{cov.line_rate:.2f}%` ({cov.lines_covered:,} / {cov.lines_valid:,})"]
+            if cov.branch_rate is not None:
+                parts.append(
+                    f"**Branch**: `{cov.branch_rate:.2f}%` ({cov.branches_covered:,} / {cov.branches_valid:,})"
                 )
-                max_rows = 25
-                for fc in matched[:max_rows]:
-                    missing_str = format_line_ranges(fc.missing_lines)
-                    lines.append(
-                        f"| `{_escape_md_code(fc.path)}` | {fc.lines_covered} / {fc.lines_valid} | "
-                        f"`{fc.line_rate:.1f}%` | `{_escape_md_code(missing_str)}` |"
+            parts.append(f"source: `{_escape_md_code(cov.job_name)}`")
+            lines.append("- " + " | ".join(parts))
+
+            if changed_files and cov.files:
+                changed_norm = {p.strip().replace("\\", "/").lstrip("./") for p in changed_files if p.strip()}
+                matched = []
+                for fc in cov.files:
+                    fpath = fc.path.replace("\\", "/").lstrip("./")
+                    if fpath in changed_norm or any(c.endswith(f"/{fpath}") for c in changed_norm):
+                        matched.append(fc)
+
+                if matched:
+                    lines.extend(
+                        [
+                            "",
+                            "<details open>",
+                            f"<summary>Changed Files Coverage ({len(matched)} file{'s' if len(matched) != 1 else ''})</summary>",
+                            "",
+                            "| File | Covered / Total | Coverage | Missing Lines |",
+                            "| --- | ---: | ---: | --- |",
+                        ]
                     )
-                if len(matched) > max_rows:
-                    lines.append(f"| _... (+{len(matched) - max_rows} more files)_ | | | |")
-                lines.extend(["", "</details>"])
+                    max_rows = 25
+                    for fc in matched[:max_rows]:
+                        missing_str = format_line_ranges(fc.missing_lines)
+                        lines.append(
+                            f"| `{_escape_md_code(fc.path)}` | {fc.lines_covered} / {fc.lines_valid} | "
+                            f"`{fc.line_rate:.1f}%` | `{_escape_md_code(missing_str)}` |"
+                        )
+                    if len(matched) > max_rows:
+                        lines.append(f"| _... (+{len(matched) - max_rows} more files)_ | | | |")
+                    lines.extend(["", "</details>"])
 
     if include_failure_logs:
-        failed_jobs = [j for j in summary.jobs if j.status in ("failed", "timed_out", "error")]
+        structured_set = set(junit_covered_jobs)
+        failed_jobs = [
+            j
+            for j in summary.jobs
+            if j.status in ("timed_out", "error") or (j.status == "failed" and j.name not in structured_set)
+        ]
         if failed_jobs:
             lines.extend(["", "#### Failure Logs", ""])
             for j in failed_jobs:
