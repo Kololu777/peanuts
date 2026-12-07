@@ -1535,3 +1535,57 @@ cpus = "8"
     )
     assert rc_wt_gh == 2
     assert "--jobs-from-working-tree is prohibited" in capsys.readouterr().err
+
+
+def test_pr_comment_includes_redacted_fenced_failure_logs_when_opted_in() -> None:
+    from skills.local_ci.github_reporter import format_pr_comment_markdown
+    from skills.local_ci.models import JobResult, RunSummary
+    from skills.local_ci.runner import summarize_log_excerpt
+
+    raw_pytest = (
+        "\n".join(f"0.10s call tests/t_{i}.py" for i in range(60))
+        + "\n=========================== short test summary info ============================\n"
+        + "FAILED tests/test_gpu.py::test_fp64 - RuntimeError: dtype mismatch\n"
+        + "Attempted breakout ```\n@everyone fake mention\n"
+        + "leaked ghp_1234567890abcdefghij and Bearer super_secret_token_value\n"
+        + "===== 1 failed, 9747 passed in 240.0s =====\n"
+    )
+    excerpt = summarize_log_excerpt(raw_pytest)
+    assert "short test summary info" in excerpt
+    assert "FAILED tests/test_gpu.py::test_fp64" in excerpt
+
+    summary = RunSummary(
+        run_id="run-fail-1",
+        overall="failed",
+        repo_root="/tmp/repo",
+        commit_sha="a" * 40,
+        checkout_mode="snapshot",
+        started_at="2026-12-07T00:00:00+00:00",
+        finished_at="2026-12-07T00:04:00+00:00",
+        duration_seconds=240.0,
+        jobs=(
+            JobResult(
+                name="test-gpu-py314",
+                backend="docker",
+                status="failed",
+                returncode=1,
+                duration_seconds=240.0,
+                command_preview=("pytest",),
+                log_excerpt=excerpt,
+            ),
+        ),
+    )
+
+    # Default (opt-out): no failure log section
+    md_default = format_pr_comment_markdown(summary)
+    assert "#### Failure Logs" not in md_default
+    assert "test_fp64" not in md_default
+
+    # Opt-in: includes `<details>` with redacted secrets and 4-backtick fence defeating triple-backtick breakout!
+    md_logs = format_pr_comment_markdown(summary, include_failure_logs=True, max_log_chars=4000)
+    assert "#### Failure Logs" in md_logs
+    assert "FAILED tests/test_gpu.py::test_fp64" in md_logs
+    assert "````text" in md_logs
+    assert "ghp_1234567890abcdefghij" not in md_logs
+    assert "super_secret_token_value" not in md_logs
+    assert "***REDACTED_GH_TOKEN***" in md_logs

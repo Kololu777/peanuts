@@ -282,12 +282,19 @@ def strip_ansi(text: str) -> str:
     return _CONTROL_CHARS_RE.sub("", cleaned)
 
 
-def summarize_log_excerpt(raw: str, *, max_lines: int = 40) -> str:
-    """Keep the most relevant tail lines of a job log."""
+def summarize_log_excerpt(raw: str, *, max_lines: int = 50) -> str:
+    """Keep the most relevant failure summary or tail lines of a job log."""
     cleaned = strip_ansi(raw).strip("\n")
     if not cleaned:
         return ""
     lines = cleaned.splitlines()
+    # Prefer pytest's `short test summary info` section when present near the end of the log.
+    for idx in range(len(lines) - 1, max(-1, len(lines) - 160), -1):
+        if "short test summary info" in lines[idx].lower():
+            tail = lines[idx:]
+            if len(tail) <= 90:
+                return (f"... ({idx} earlier line(s) omitted) ...\n" if idx > 0 else "") + "\n".join(tail)
+            break
     if len(lines) <= max_lines:
         return "\n".join(lines)
     omitted = len(lines) - max_lines
@@ -1024,6 +1031,8 @@ def run_ci(
             prelim_summary,
             marker=cfg.github.pr_comment_marker,
             changed_files=changed_files,
+            include_failure_logs=cfg.github.pr_comment_include_failure_logs,
+            max_log_chars=cfg.github.pr_comment_max_log_chars,
         )
         comment_outcome = (
             upsert_pr_comment(

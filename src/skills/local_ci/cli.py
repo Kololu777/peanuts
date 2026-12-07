@@ -632,6 +632,7 @@ def _cmd_run(
             or cfg.github.status_context_prefix != "peanuts-ci"
             or cfg.github.target_url_template is not None
             or cfg.github.post_pr_comment
+            or cfg.github.pr_comment_include_failure_logs
             or cfg.github.pr_comment_marker != "peanuts-local-ci-summary"
             or any(j.coverage_xml is not None for j in cfg.jobs)
         ):

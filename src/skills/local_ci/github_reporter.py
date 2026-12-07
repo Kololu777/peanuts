@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -262,15 +263,48 @@ def _escape_md_code(value: str) -> str:
     return value.replace("`", "'").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
+_SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b"), "***REDACTED_GH_TOKEN***"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}\b"), "***REDACTED_GH_PAT***"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "***REDACTED_AWS_KEY***"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), "***REDACTED_API_KEY***"),
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}"), r"\1***REDACTED***"),
+    (re.compile(r"(?i)(x-access-token:)[^\s@\"']+"), r"\1***REDACTED***"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "***REDACTED_JWT***"),
+)
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _redact_log_for_pr_comment(text: str, *, max_chars: int) -> str:
+    """Strip ANSI codes, redact common credential patterns, and bound excerpt size safely."""
+    cleaned = _ANSI_STRIP_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    for pat, repl in _SECRET_REDACTION_PATTERNS:
+        cleaned = pat.sub(repl, cleaned)
+    cleaned = cleaned.strip("\n")
+    if len(cleaned) > max_chars:
+        cleaned = "... (truncated) ...\n" + cleaned[-(max_chars - 24) :].lstrip("\n")
+    return cleaned
+
+
+def _safe_fence(content: str) -> str:
+    longest = 0
+    for m in re.finditer(r"`+", content):
+        longest = max(longest, len(m.group(0)))
+    return "`" * max(3, longest + 1)
+
+
 def format_pr_comment_markdown(
     summary: RunSummary,
     *,
     marker: str = "peanuts-local-ci-summary",
     changed_files: Sequence[str] = (),
+    include_failure_logs: bool = False,
+    max_log_chars: int = 4000,
 ) -> str:
     """Render a fixed-schema, injection-safe GitHub PR summary & coverage comment.
 
-    Never embeds raw container stdout/stderr so untrusted PR output cannot leak secrets or spoof Markdown.
+    Raw stdout/stderr is omitted by default; when `include_failure_logs=True`, only failed jobs'
+    tail excerpts are included inside dynamically fenced, secret-redacted `<details>` blocks.
     """
     overall_icon = "✅" if summary.overall == "passed" else "❌"
     overall_title = "Passed" if summary.overall == "passed" else "Failed"
@@ -329,6 +363,32 @@ def format_pr_comment_markdown(
                 if len(matched) > max_rows:
                     lines.append(f"| _... (+{len(matched) - max_rows} more files)_ | | | |")
                 lines.extend(["", "</details>"])
+
+    if include_failure_logs:
+        failed_jobs = [j for j in summary.jobs if j.status in ("failed", "timed_out", "error")]
+        if failed_jobs:
+            lines.extend(["", "#### Failure Logs", ""])
+            for j in failed_jobs:
+                raw_excerpt = j.log_excerpt.strip() if j.log_excerpt else ""
+                if not raw_excerpt and j.error:
+                    raw_excerpt = j.error
+                if not raw_excerpt:
+                    continue
+                redacted = _redact_log_for_pr_comment(raw_excerpt, max_chars=max_log_chars)
+                fence = _safe_fence(redacted)
+                lines.extend(
+                    [
+                        "<details>",
+                        f"<summary>{_status_badge(j.status)} <code>{_escape_md_code(j.name)}</code> (exit {j.returncode if j.returncode is not None else '-'})</summary>",
+                        "",
+                        f"{fence}text",
+                        redacted,
+                        fence,
+                        "",
+                        "</details>",
+                        "",
+                    ]
+                )
 
     body = "\n".join(lines).rstrip() + "\n"
     if len(body) > MAX_PR_COMMENT_LEN:

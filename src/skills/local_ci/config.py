@@ -180,6 +180,8 @@ _GITHUB_KEYS = frozenset(
         "target_url_template",
         "post_pr_comment",
         "pr_comment_marker",
+        "pr_comment_include_failure_logs",
+        "pr_comment_max_log_chars",
     }
 )
 _VM_KEYS = frozenset({"command_prefix", "remote_workdir", "keep_remote_workdir", "use_ssh_agent"})
@@ -271,6 +273,8 @@ class GitHubReportConfig:
     target_url_template: str | None = None
     post_pr_comment: bool = False
     pr_comment_marker: str = "peanuts-local-ci-summary"
+    pr_comment_include_failure_logs: bool = False
+    pr_comment_max_log_chars: int = 4000
 
 
 @dataclass(frozen=True)
@@ -565,12 +569,17 @@ def parse_config_dict(
     raw_marker = _str_val(gh_tbl, "pr_comment_marker", "peanuts-local-ci-summary", "github")
     if not _JOB_NAME_RE.match(raw_marker):
         raise LocalCIConfigError(f"github.pr_comment_marker {raw_marker!r} must match {_JOB_NAME_RE.pattern}")
+    raw_max_log_chars = _int_val(gh_tbl, "pr_comment_max_log_chars", 4000, "github", minimum=200)
+    if raw_max_log_chars > 20000:
+        raise LocalCIConfigError(f"github.pr_comment_max_log_chars must be <= 20000, got {raw_max_log_chars}")
     github = GitHubReportConfig(
         status_context_prefix=_str_val(gh_tbl, "status_context_prefix", "peanuts-ci", "github"),
         report_on_start=_bool_val(gh_tbl, "report_on_start", True, "github"),
         target_url_template=_opt_str(gh_tbl, "target_url_template", "github"),
         post_pr_comment=_bool_val(gh_tbl, "post_pr_comment", False, "github"),
         pr_comment_marker=raw_marker,
+        pr_comment_include_failure_logs=_bool_val(gh_tbl, "pr_comment_include_failure_logs", False, "github"),
+        pr_comment_max_log_chars=raw_max_log_chars,
     )
 
     vm_prefix = _str_list(vm_tbl.get("command_prefix"), "vm.command_prefix")
