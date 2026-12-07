@@ -801,7 +801,7 @@ def run_ci(
                             )
                             continue
                         if (
-                            all(d in completed_jobs for d in job.depends_on)
+                            all(d in completed_jobs for d in job.depends_on if d in idx_by_name)
                             and len(in_flight) < max_workers
                             and not _gpu_conflicts(job.gpus)
                         ):

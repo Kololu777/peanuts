@@ -308,11 +308,7 @@ def _extract_pytest_failure_summary(attr_message: str, body_text: str, fallback:
 def convert_junit_xml(raw_output: str, _stderr: str, ctx: ConverterContext) -> ParsedTests:
     root_el = _parse_xml_safe(raw_output, "junit-xml")
     root_tag = _strip_xml_ns(root_el.tag)
-    if root_tag == "testsuites":
-        suites = [el for el in root_el if _strip_xml_ns(el.tag) == "testsuite"]
-    elif root_tag == "testsuite":
-        suites = [root_el]
-    else:
+    if root_tag not in {"testsuites", "testsuite"}:
         raise ConverterError(f"junit-xml expected <testsuites> or <testsuite> root, got <{root_tag}>")
 
     total = 0
@@ -322,85 +318,80 @@ def convert_junit_xml(raw_output: str, _stderr: str, ctx: ConverterContext) -> P
     skipped = 0
     failures: list[TestCaseFailure] = []
 
-    for ts in suites:
-        testcases = [el for el in ts.iter() if _strip_xml_ns(el.tag) == "testcase"]
-        # Prevent double-counting nested <testsuite> inside <testsuites> by iterating direct children when nested.
-        if any(_strip_xml_ns(ch.tag) == "testsuite" for ch in ts):
-            testcases = [ch for ch in ts if _strip_xml_ns(ch.tag) == "testcase"]
+    testcases = [el for el in root_el.iter() if _strip_xml_ns(el.tag) == "testcase"]
+    for tc in testcases:
+        total += 1
+        name = tc.attrib.get("name", "").strip() or "<unnamed>"
+        classname = tc.attrib.get("classname", "").strip()
+        file_attr = tc.attrib.get("file", "").strip()
+        line_attr = _safe_nonneg_int(tc.attrib.get("line"))
+        line_num: int | None = line_attr if line_attr > 0 else None
+        dur_ms = _safe_duration_ms(tc.attrib.get("time"))
 
-        for tc in testcases:
-            total += 1
-            name = tc.attrib.get("name", "").strip() or "<unnamed>"
-            classname = tc.attrib.get("classname", "").strip()
-            file_attr = tc.attrib.get("file", "").strip()
-            line_attr = _safe_nonneg_int(tc.attrib.get("line"))
-            line_num: int | None = line_attr if line_attr > 0 else None
-            dur_ms = _safe_duration_ms(tc.attrib.get("time"))
+        err_el = next((c for c in tc if _strip_xml_ns(c.tag) == "error"), None)
+        fail_el = next((c for c in tc if _strip_xml_ns(c.tag) == "failure"), None)
+        skip_el = next((c for c in tc if _strip_xml_ns(c.tag) == "skipped"), None)
 
-            err_el = next((c for c in tc if _strip_xml_ns(c.tag) == "error"), None)
-            fail_el = next((c for c in tc if _strip_xml_ns(c.tag) == "failure"), None)
-            skip_el = next((c for c in tc if _strip_xml_ns(c.tag) == "skipped"), None)
-
-            problem_el = err_el if err_el is not None else fail_el
-            if problem_el is None:
-                if skip_el is not None:
-                    skipped += 1
-                else:
-                    passed += 1
-                continue
-
-            kind: FailureKind = "error" if err_el is not None else "failed"
-            if kind == "error":
-                errors += 1
+        problem_el = err_el if err_el is not None else fail_el
+        if problem_el is None:
+            if skip_el is not None:
+                skipped += 1
             else:
-                failed += 1
+                passed += 1
+            continue
 
-            body_text = (problem_el.text or "").strip()
-            attr_msg = problem_el.attrib.get("message", "")
+        kind: FailureKind = "error" if err_el is not None else "failed"
+        if kind == "error":
+            errors += 1
+        else:
+            failed += 1
 
-            # Resolve file & line from attribute, traceback footer, or classname.
-            norm_path = normalize_repo_path(file_attr, root=ctx.root, suite_cwd=ctx.suite_cwd) if file_attr else ""
-            tb_matches = list(_PYTEST_TB_LOC_RE.finditer(body_text))
-            if tb_matches:
-                last_m = tb_matches[-1]
-                tb_path = normalize_repo_path(last_m.group(1), root=ctx.root, suite_cwd=ctx.suite_cwd)
-                tb_line = _safe_nonneg_int(last_m.group(2))
-                if not norm_path and tb_path:
-                    norm_path = tb_path
-                if line_num is None and tb_line > 0 and (not norm_path or tb_path == norm_path):
-                    line_num = tb_line
+        body_text = (problem_el.text or "").strip()
+        attr_msg = problem_el.attrib.get("message", "")
 
-            if not norm_path and classname:
-                norm_path = _infer_pytest_path_from_classname(classname, ctx)
+        # Resolve file & line from attribute, traceback footer, or classname.
+        norm_path = normalize_repo_path(file_attr, root=ctx.root, suite_cwd=ctx.suite_cwd) if file_attr else ""
+        tb_matches = list(_PYTEST_TB_LOC_RE.finditer(body_text))
+        if tb_matches:
+            last_m = tb_matches[-1]
+            tb_path = normalize_repo_path(last_m.group(1), root=ctx.root, suite_cwd=ctx.suite_cwd)
+            tb_line = _safe_nonneg_int(last_m.group(2))
+            if not norm_path and tb_path:
+                norm_path = tb_path
+            if line_num is None and tb_line > 0 and (not norm_path or tb_path == norm_path):
+                line_num = tb_line
 
-            if norm_path:
-                # Reconstruct pytest nodeid (preserve TestClass suffix if present in classname).
-                mod_guess = norm_path[:-3].replace("/", ".") if norm_path.endswith(".py") else ""
-                cls_tail = ""
-                if mod_guess and classname.startswith(mod_guess + "."):
-                    cls_tail = classname[len(mod_guess) + 1 :].replace(".", "::")
-                nodeid = f"{norm_path}::{cls_tail}::{name}" if cls_tail else f"{norm_path}::{name}"
-            elif classname:
-                nodeid = f"{classname}::{name}"
-            else:
-                nodeid = name
+        if not norm_path and classname:
+            norm_path = _infer_pytest_path_from_classname(classname, ctx)
 
-            msg = _extract_pytest_failure_summary(attr_msg, body_text, fallback=kind)
-            failures.append(
-                TestCaseFailure(
-                    suite_id=ctx.suite_id,
-                    tool=ctx.tool,
-                    kind=kind,
-                    nodeid=nodeid,
-                    name=name,
-                    classname=classname,
-                    path=norm_path,
-                    line=line_num,
-                    duration_ms=dur_ms,
-                    message=msg,
-                    detail=_truncate_detail(body_text),
-                )
+        if norm_path:
+            # Reconstruct pytest nodeid (preserve TestClass suffix if present in classname).
+            mod_guess = norm_path[:-3].replace("/", ".") if norm_path.endswith(".py") else ""
+            cls_tail = ""
+            if mod_guess and classname.startswith(mod_guess + "."):
+                cls_tail = classname[len(mod_guess) + 1 :].replace(".", "::")
+            nodeid = f"{norm_path}::{cls_tail}::{name}" if cls_tail else f"{norm_path}::{name}"
+        elif classname:
+            nodeid = f"{classname}::{name}"
+        else:
+            nodeid = name
+
+        msg = _extract_pytest_failure_summary(attr_msg, body_text, fallback=kind)
+        failures.append(
+            TestCaseFailure(
+                suite_id=ctx.suite_id,
+                tool=ctx.tool,
+                kind=kind,
+                nodeid=nodeid,
+                name=name,
+                classname=classname,
+                path=norm_path,
+                line=line_num,
+                duration_ms=dur_ms,
+                message=msg,
+                detail=_truncate_detail(body_text),
             )
+        )
 
     return ParsedTests(
         tests_total=total,

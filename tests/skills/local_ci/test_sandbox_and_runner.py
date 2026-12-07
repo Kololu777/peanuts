@@ -1589,3 +1589,127 @@ def test_pr_comment_includes_redacted_fenced_failure_logs_when_opted_in() -> Non
     assert "ghp_1234567890abcdefghij" not in md_logs
     assert "super_secret_token_value" not in md_logs
     assert "***REDACTED_GH_TOKEN***" in md_logs
+
+
+def test_parallel_no_deps_ignores_unplanned_dependencies(tmp_path: Path) -> None:
+    repo = tmp_path / "par_no_deps_repo"
+    _init_git_repo(repo)
+
+    cfg = parse_config_dict(
+        {
+            "runner": {"backend": "docker", "max_parallel_jobs": 2, "log_dir": str(tmp_path / "logs")},
+            "jobs": [
+                {"name": "a", "command": ["echo", "a"]},
+                {"name": "b", "command": ["echo", "b"], "depends_on": ["a"]},
+                {"name": "c", "command": ["echo", "c"]},
+            ],
+        }
+    )
+    executed: list[str] = []
+
+    def _exec(prepared: PreparedCommand, _timeout: float) -> ExecOutcome:
+        executed.append(prepared.argv[-1])
+        return ExecOutcome(returncode=0, output=f"ok {prepared.argv[-1]}\n")
+
+    summary = run_ci(
+        cfg,
+        repo_root=repo,
+        selected_jobs=["b", "c"],
+        include_dependencies=False,
+        executor=_exec,
+    )
+    assert summary.overall == "passed"
+    assert [j.name for j in summary.jobs] == ["b", "c"]
+    assert all(j.status == "passed" for j in summary.jobs)
+    assert sorted(executed) == ["b", "c"]
+
+
+def test_poll_once_paginates_open_prs_across_concatenated_json_arrays(tmp_path: Path) -> None:
+    from skills.local_ci.poller import PollStateStore, poll_once
+
+    repo = tmp_path / "poll_paginate_repo"
+    head_sha = _init_git_repo(repo)
+
+    cfg = parse_config_dict(
+        {
+            "runner": {"backend": "docker", "default_image": "python:3.12-slim", "log_dir": str(tmp_path / "logs")},
+            "security": {
+                "allowed_repos": ["Kololu777/sakuramoti2"],
+                "allowed_authors": ["Kololu777"],
+                "allowed_senders": ["Kololu777"],
+                "allowed_author_associations": ["OWNER"],
+                "ignore_forks": True,
+                "checkout_mode": "snapshot",
+            },
+            "jobs": [{"name": "lint", "command": ["echo", "ok"]}],
+        }
+    )
+
+    def _pr_obj(num: int) -> dict[str, object]:
+        return {
+            "number": num,
+            "state": "open",
+            "html_url": f"https://github.com/Kololu777/sakuramoti2/pull/{num}",
+            "user": {"login": "Kololu777"},
+            "author_association": "OWNER",
+            "head": {"sha": head_sha, "ref": f"pr-{num}", "repo": {"full_name": "Kololu777/sakuramoti2"}},
+            "base": {"ref": "main", "repo": {"full_name": "Kololu777/sakuramoti2"}},
+            "labels": [],
+        }
+
+    captured_list_cmds: list[list[str]] = []
+
+    def _gh_paginated(cmd: Sequence[str], _t: float) -> tuple[int, str, str]:
+        if any("pulls?state=open" in tok for tok in cmd):
+            captured_list_cmds.append(list(cmd))
+            # `gh api --paginate` concatenates per-page JSON arrays directly.
+            return 0, json.dumps([_pr_obj(1)]) + json.dumps([_pr_obj(31)]), ""
+        return 0, "{}", ""
+
+    store = PollStateStore(tmp_path / "poll-state.json")
+    result = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        executor=lambda _p, _t: ExecOutcome(returncode=0, output="ok\n"),
+        gh_runner=_gh_paginated,
+    )
+    assert result.error is None
+    assert captured_list_cmds == [
+        ["gh", "api", "--paginate", "repos/Kololu777/sakuramoti2/pulls?state=open&per_page=100"]
+    ]
+    assert result.checked_prs == 2
+    assert [(d.pr_number, d.action) for d in result.decisions] == [(1, "ran"), (31, "ran")]
+
+    # Empty stdout returns 0 PRs cleanly; non-list and malformed JSON return structured PollCycleResult errors.
+    res_empty = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        gh_runner=lambda _c, _t: (0, "  \n", ""),
+    )
+    assert res_empty.error is None and res_empty.checked_prs == 0
+
+    res_non_list = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        gh_runner=lambda _c, _t: (0, json.dumps([_pr_obj(1)]) + json.dumps({"bad": True}), ""),
+    )
+    assert res_non_list.error is not None and "expected JSON list" in res_non_list.error
+
+    res_bad_json = poll_once(
+        cfg,
+        repository="Kololu777/sakuramoti2",
+        repo_root=repo,
+        state_store=store,
+        report_github=False,
+        gh_runner=lambda _c, _t: (0, "[{broken", ""),
+    )
+    assert res_bad_json.error is not None and "Invalid JSON" in res_bad_json.error

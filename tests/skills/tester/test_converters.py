@@ -226,3 +226,49 @@ end_of_record
     link.symlink_to(outside)
     with pytest.raises(ConverterError, match="escapes repository root|Refusing symlink"):
         read_safe_artifact_text(link, allowed_root=tmp_path)
+
+
+def test_junit_xml_nested_testsuite_preserves_failures_without_double_counting(tmp_path: Path) -> None:
+    from skills.tester.runner import ingest_artifacts
+
+    ctx = _ctx(tmp_path, "nested-junit", "junit")
+
+    nested_root_suite = """<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="root" tests="1" failures="1">
+  <testsuite name="inner" tests="1" failures="1">
+    <testcase classname="pkg.test_nested" name="test_boom" time="0.01">
+      <failure message="boom">AssertionError: boom</failure>
+    </testcase>
+  </testsuite>
+</testsuite>
+"""
+    parsed = convert_test_output("junit-xml", nested_root_suite, "", ctx)
+    assert (parsed.tests_total, parsed.tests_passed, parsed.tests_failed, parsed.tests_errors) == (1, 0, 1, 0)
+    assert len(parsed.failures) == 1
+    assert parsed.failures[0].name == "test_boom"
+
+    xml_path = tmp_path / "nested.xml"
+    xml_path.write_text(nested_root_suite, encoding="utf-8")
+    report = ingest_artifacts(root=tmp_path, junit_paths=[xml_path], allow_no_tests=True)
+    assert report.status == "failed"
+    assert report.tests_summary.tests_total == 1
+    assert report.tests_summary.tests_failed == 1
+    assert len(report.failures) == 1
+
+    # Also verify <testsuites> containing nested <testsuite> counts each testcase exactly once.
+    nested_under_testsuites = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="outer" tests="2" failures="1">
+    <testcase classname="pkg.test_outer" name="test_ok" time="0.005"/>
+    <testsuite name="inner" tests="1" failures="1">
+      <testcase classname="pkg.test_inner" name="test_fail" time="0.010">
+        <failure message="failed inside nested">AssertionError: inner</failure>
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>
+"""
+    parsed_multi = convert_test_output("junit-xml", nested_under_testsuites, "", ctx)
+    assert (parsed_multi.tests_total, parsed_multi.tests_passed, parsed_multi.tests_failed) == (2, 1, 1)
+    assert len(parsed_multi.failures) == 1
+    assert parsed_multi.failures[0].name == "test_fail"

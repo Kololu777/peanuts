@@ -121,6 +121,26 @@ class PollStateStore:
             raise
 
 
+def _decode_paginated_json_lists(stdout: str) -> list[object]:
+    """Decode one or more concatenated JSON arrays emitted by `gh api --paginate`."""
+    if not stdout.strip():
+        return []
+    items: list[object] = []
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(stdout)
+    while idx < length:
+        while idx < length and stdout[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        chunk, idx = decoder.raw_decode(stdout, idx)
+        if not isinstance(chunk, list):
+            raise TypeError("Expected JSON list page from GitHub API.")
+        items.extend(chunk)
+    return items
+
+
 def _resolve_label_approval_from_timeline(
     repository: str,
     pr_number: int,
@@ -151,22 +171,9 @@ def _resolve_label_approval_from_timeline(
     rc, stdout, _stderr = runner(cmd, timeout)
     if rc != 0 or not stdout.strip():
         return None
-    events: list[object] = []
-    decoder = json.JSONDecoder()
-    idx = 0
-    length = len(stdout)
     try:
-        while idx < length:
-            while idx < length and stdout[idx].isspace():
-                idx += 1
-            if idx >= length:
-                break
-            chunk, idx = decoder.raw_decode(stdout, idx)
-            if isinstance(chunk, list):
-                events.extend(chunk)
-            else:
-                return None
-    except json.JSONDecodeError:
+        events = _decode_paginated_json_lists(stdout)
+    except (json.JSONDecodeError, TypeError):
         return None
 
     approved: tuple[str, str] | None = None
@@ -271,7 +278,7 @@ def poll_once(
     if not is_valid_repo_slug(repository):
         raise LocalCIRunError(f"Invalid repository slug for polling: {repository!r}")
 
-    list_cmd = ["gh", "api", f"repos/{repository}/pulls?state=open&per_page=30"]
+    list_cmd = ["gh", "api", "--paginate", f"repos/{repository}/pulls?state=open&per_page=100"]
     rc, stdout, stderr = gh_runner(list_cmd, 20.0)
     if rc != 0:
         return PollCycleResult(
@@ -282,7 +289,7 @@ def poll_once(
         )
 
     try:
-        raw_prs = json.loads(stdout) if stdout.strip() else []
+        raw_prs = _decode_paginated_json_lists(stdout)
     except json.JSONDecodeError as exc:
         return PollCycleResult(
             repository=repository,
@@ -290,7 +297,7 @@ def poll_once(
             decisions=(),
             error=f"Invalid JSON from GitHub pulls API: {exc}",
         )
-    if not isinstance(raw_prs, list):
+    except TypeError:
         return PollCycleResult(
             repository=repository,
             checked_prs=0,
