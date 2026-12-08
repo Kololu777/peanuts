@@ -237,14 +237,6 @@ def _as_opt_int(value: object) -> int | None:
     return None
 
 
-def _as_opt_bool(value: object) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return bool(value)
-    return None
-
-
 def _compute_overall_status(checks: tuple[CheckEntry, ...]) -> OverallStatus:
     if not checks:
         return "not_run"
@@ -699,34 +691,6 @@ class PRStateStore:
         finally:
             conn.close()
 
-    def mark_delivery_seen(self, delivery_id: str) -> None:
-        """Persist `delivery_id` into the bounded SQLite deduplication table."""
-        self.mark_deliveries_seen((delivery_id,))
-
-    def mark_deliveries_seen(self, delivery_keys: Sequence[str]) -> None:
-        """Atomically persist one or more deduplication keys (delivery ID and/or body SHA-256)."""
-        valid = [k for k in delivery_keys if k]
-        if self._max_deliveries <= 0 or not valid:
-            return
-        conn = self._connect(read_only=False)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                seq = self._next_seq(conn)
-                for key in valid:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO seen_deliveries (delivery_key, seq) VALUES (?, ?)",
-                        (key, seq),
-                    )
-                    seq += 1
-                self._prune_in_tx(conn)
-                conn.execute("COMMIT")
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
-        finally:
-            conn.close()
-
     def _apply_event_in_tx(
         self,
         conn: sqlite3.Connection,
@@ -1026,23 +990,6 @@ class PRStateStore:
 
         return False
 
-    def record_event(self, event: PullRequestEvent, *, allow_stub_pr: bool = True) -> bool:
-        """Atomically record a single PR or check event in SQLite."""
-        conn = self._connect(read_only=False)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                changed = self._apply_event_in_tx(conn, event, allow_stub_pr=allow_stub_pr)
-                if changed:
-                    self._prune_in_tx(conn)
-                conn.execute("COMMIT")
-                return changed
-            except BaseException:
-                conn.execute("ROLLBACK")
-                raise
-        finally:
-            conn.close()
-
     def check_and_commit_delivery_transaction(
         self,
         events_to_record: Sequence[tuple[PullRequestEvent, bool]],
@@ -1104,21 +1051,6 @@ class PRStateStore:
                 raise
         finally:
             conn.close()
-
-    def commit_delivery_transaction(
-        self,
-        events_to_record: Sequence[tuple[PullRequestEvent, bool]],
-        *,
-        delivery_keys: Sequence[str] = (),
-        pending_jobs: Sequence[tuple[str, str, PullRequestEvent]] = (),
-    ) -> list[int]:
-        """Atomically persist PR/check updates, delivery dedup keys, and queued jobs in ONE SQLite transaction."""
-        _was_dup, job_ids = self.check_and_commit_delivery_transaction(
-            events_to_record,
-            delivery_keys=delivery_keys,
-            pending_jobs=pending_jobs,
-        )
-        return job_ids
 
     def mark_job_status(self, job_id: int, status: PendingJobStatus) -> None:
         """Transition a durable job's lifecycle state (`queued` -> `running` -> `done` / `failed`)."""

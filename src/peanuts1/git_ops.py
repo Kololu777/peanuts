@@ -147,11 +147,6 @@ class BranchLock:
         self._server_url = server_url
         self._write_metadata()
 
-    def update_server_url(self, server_url: str) -> None:
-        self._server_url = server_url
-        if self._fp is not None:
-            self._write_metadata()
-
     def _write_metadata(self) -> None:
         if self._fp is None:
             return
@@ -258,10 +253,6 @@ class WorktreeManager:
     def list_conflicted_files(self) -> list[str]:
         proc = _run_git(["diff", "--name-only", "--diff-filter=U"], self.repo_root, check=False)
         return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-
-    def diff_stat(self, branch_name: str) -> str:
-        proc = _run_git(["diff", "--stat", f"{self.base_branch}...{branch_name}"], self.repo_root, check=False)
-        return proc.stdout.strip()
 
     def try_merge(self, branch_name: str, message: str) -> MergeAttemptResult:
         """Attempt `git merge --no-ff` of `branch_name` into the parent's current branch."""

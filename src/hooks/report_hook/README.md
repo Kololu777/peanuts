@@ -17,8 +17,6 @@
   - `agy`（`continuationActive` / `decision: "continue"`）と `claude` / `codex`（`stop_hook_active` / `decision: "block"`）の方言差を自動判別・吸収します。
   - サブエージェント（`agy` の委譲メッセージ起動セッション、`claude` / `codex` の `SubagentStop`・`agent_id`・`subagents/` 等）および明示的な read-only セッションは既定でスキップし（`skip_subagents = true`）、裏方ワーカーの終了ブロックを防ぎます。
   - CLI フラグに加えて `fired-turns.json` で **1 ユーザーターン最大 1 回** の発火を保証します（ユーザー入力のない transcript でもフォールバック指紋で再発火を防止）。
-- **ローカルブラウザ UI (`ui`)**:
-  - スライダーによる閾値調整、リアルタイム発火シミュレータ、導入手順書コピー、プリンターテスト実行、過去履歴のリプレイを依存ゼロのローカルサーバーで提供します。
 - **プリンターテスト方式の実発火検証 (`test-fire` / `test-live` / `test-arm` + `test-status`)**:
   - 「設定を書いたのに本当にフックが呼ばれているか分からない」を防ぐため、オフライン契約テストと実 CLI を使ったワンショット実発火テストを備えています。
 
@@ -31,21 +29,18 @@
 peanuts-hook-report init -o ~/.config/peanuts/report-hook.toml
 peanuts-hook-report validate -c ~/.config/peanuts/report-hook.toml
 
-# 2. ブラウザ UI で閾値を調整・シミュレーション (http://127.0.0.1:8787/)
-peanuts-hook-report ui -c ~/.config/peanuts/report-hook.toml
-
-# 3. 各 CLI の設定ファイルへ貼る導入手順書を出力
+# 2. 各 CLI の設定ファイルへ貼る導入手順書を出力
 peanuts-hook-report guide -c ~/.config/peanuts/report-hook.toml
 
-# 4. オフライン契約テスト (3 CLI × 4 シナリオ = 12 ケース)
+# 3. オフライン契約テスト (3 CLI × 5 シナリオ = 15 ケース)
 peanuts-hook-report test-fire -c ~/.config/peanuts/report-hook.toml --provider all
 
-# 5. 実機プリンターテスト (実際に CLI がフックを呼ぶか検証)
+# 4. 実機プリンターテスト (実際に CLI がフックを呼ぶか検証)
 peanuts-hook-report test-live -c ~/.config/peanuts/report-hook.toml --provider agy
 peanuts-hook-report test-live -c ~/.config/peanuts/report-hook.toml --provider claude
 peanuts-hook-report test-live -c ~/.config/peanuts/report-hook.toml --provider codex
 
-# 6. 実運用の計測値を確認して閾値を微調整
+# 5. 実運用の計測値を確認して閾値を微調整
 peanuts-hook-report history -c ~/.config/peanuts/report-hook.toml
 ```
 
@@ -94,8 +89,7 @@ max_log_entries = 200
 | `validate` | TOML 検証と有効な閾値条件を表示 |
 | `run` | Stop Hook 本体として実行（stdin JSON → stdout JSON） |
 | `guide` | `agy` / `claude` / `codex` 向けのコピペ用導入手順書を生成（`--providers`, `--scope`, `--command` 対応） |
-| `ui` | ローカル HTML チューナー UI を起動（`--host`, `--port`, `--no-open`） |
-| `test-fire` | 合成ペイロードで 3 CLI × 4 シナリオのオフライン契約テストを実行 |
+| `test-fire` | 合成ペイロードで 3 CLI × 5 シナリオのオフライン契約テストを実行 |
 | `test-live` | 実 CLI をヘッドレス起動してワンショット発火レシートを自動検証 |
 | `test-arm` / `test-status` | 手動セッション向けにワンショット強制発火を予約・レシート確認 |
 | `history` | 直近の判定履歴と実測メトリクスを表示（`--limit`, `--fired-only`） |

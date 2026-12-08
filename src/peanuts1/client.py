@@ -15,7 +15,6 @@ from peanuts1.models import (
     DirectDelegateRequest,
     DirectDelegateResponse,
     EventRecord,
-    HealthResponse,
     MergeJobRecord,
     MessageRecord,
     ProviderName,
@@ -44,11 +43,6 @@ class PeanutsClient:
         else:
             prefix = f"ws://{self.base_url}"
         return f"{prefix}/api/v1/ws?after_seq={after_seq}"
-
-    async def health(self) -> HealthResponse:
-        resp = await self._http.get("/api/v1/health")
-        resp.raise_for_status()
-        return HealthResponse.model_validate(resp.json())
 
     async def get_state(self, message_limit: int = 100) -> SystemStateResponse:
         resp = await self._http.get("/api/v1/state", params={"message_limit": message_limit})

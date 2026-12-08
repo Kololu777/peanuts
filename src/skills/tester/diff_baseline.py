@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
-import tempfile
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+
+from skills._common.report_cache import atomic_write_text
 
 from . import BASELINE_SCHEMA_VERSION
 from .config import get_state_dir, validate_identifier
@@ -275,23 +275,7 @@ def save_baseline(
     )
     payload = json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2) + "\n"
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(target.parent, 0o700)
-        except OSError:
-            pass
-        fd, tmp_name = tempfile.mkstemp(prefix=".tmp-base-", suffix=".json", dir=str(target.parent))
-        try:
-            os.chmod(tmp_name, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-            os.replace(tmp_name, target)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_text(target, payload, prefix=".tmp-base-", suffix=".json", dir_mode=0o700)
     except OSError as exc:
         raise FormatError(f"Failed to save baseline {name!r} to {target}: {exc}") from exc
     return target, snapshot

@@ -2,16 +2,37 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
+
+from skills._common.report_cache import (
+    get_cache_dir as _get_cache_dir,
+)
+from skills._common.report_cache import (
+    load_cache_report,
+    render_doctor_json,
+    save_cache_payload,
+)
+from skills._common.report_cache import (
+    parse_report_json as _parse_report_json,
+)
+from skills._common.text_sanitize import (
+    escape_md_cell as _escape_md_cell,
+)
+from skills._common.text_sanitize import (
+    md_code_span as _md_code_span,
+)
+from skills._common.text_sanitize import (
+    sanitize_multiline as _sanitize_multiline,
+)
+from skills._common.text_sanitize import (
+    sanitize_text as _sanitize_text,
+)
 
 from .models import (
     BaselineSnapshot,
@@ -26,38 +47,7 @@ from .models import (
 )
 from .runner import sort_coverage_files_for_display
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
-_CONTROL_AND_BIDI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_BACKTICK_RUN_RE = re.compile(r"`+")
 _LONG_HEX_SHA_RE = re.compile(r"\b([0-9a-f]{40}|[0-9a-f]{64})\b", re.IGNORECASE)
-
-
-def _sanitize_text(text: str) -> str:
-    """Strip terminal escape sequences, C0/C1/bidi control chars, and collapse whitespace to single line."""
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    cleaned = _CONTROL_AND_BIDI_RE.sub("", cleaned)
-    return " ".join(cleaned.replace("\r", "\n").replace("\t", " ").splitlines()).strip()
-
-
-def _sanitize_multiline(text: str) -> str:
-    """Strip terminal escape sequences and control/bidi chars while preserving newlines for tracebacks."""
-    cleaned = _ANSI_ESCAPE_RE.sub("", text)
-    cleaned = _CONTROL_AND_BIDI_RE.sub("", cleaned)
-    return "\n".join(line.rstrip() for line in cleaned.replace("\r", "\n").splitlines()).strip()
-
-
-def _md_code_span(text: str) -> str:
-    sanitized = _sanitize_text(text).replace("|", "\\|")
-    runs = [len(m.group(0)) for m in _BACKTICK_RUN_RE.finditer(sanitized)]
-    fence = "`" * (max(runs, default=0) + 1)
-    if sanitized.startswith("`") or sanitized.endswith("`"):
-        return f"{fence} {sanitized} {fence}"
-    return f"{fence}{sanitized}{fence}"
-
-
-def _escape_md_cell(text: str) -> str:
-    sanitized = _sanitize_text(text)
-    return sanitized.replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _format_signed_delta(delta: float) -> str:
@@ -615,18 +605,7 @@ def render_list(config: TesterConfig, *, fmt: Literal["json", "text"]) -> str:
 
 def render_doctor(entries: Sequence[DoctorEntry], *, fmt: Literal["json", "text"]) -> str:
     if fmt == "json":
-        payload = {
-            "entries": [e.to_dict() for e in entries],
-            "summary": {
-                "total": len(entries),
-                "ready": sum(1 for e in entries if e.status == "ready"),
-                "missing_required": sum(1 for e in entries if e.status == "missing_required"),
-                "missing_optional": sum(1 for e in entries if e.status == "missing_optional"),
-                "inactive": sum(1 for e in entries if e.status == "inactive"),
-                "invalid_cwd": sum(1 for e in entries if e.status == "invalid_cwd"),
-            },
-        }
-        return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        return render_doctor_json(entries)
 
     lines: list[str] = []
     for e in entries:
@@ -661,66 +640,27 @@ def render_baselines(snapshots: Sequence[BaselineSnapshot], *, fmt: Literal["jso
 
 
 def get_cache_dir() -> Path:
-    override = os.environ.get("PEANUTS_TESTER_CACHE_DIR")
-    if override:
-        return Path(override).expanduser()
-    xdg_cache = os.environ.get("XDG_CACHE_HOME")
-    if xdg_cache:
-        return Path(xdg_cache).expanduser() / "peanuts-tester"
-    try:
-        home = Path.home()
-    except RuntimeError as exc:
-        raise FormatError("Cannot determine cache directory: HOME and XDG_CACHE_HOME are unset") from exc
-    return home / ".cache" / "peanuts-tester"
-
-
-def _repo_cache_filename(root: Path, slot: str = "latest") -> str:
-    digest = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return f"{digest}.json" if slot == "latest" else f"{digest}-{slot}.json"
-
-
-def _atomic_write_text(target: Path, content: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(target.parent))
-    try:
-        os.chmod(tmp_name, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-        os.replace(tmp_name, target)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    return _get_cache_dir(env_var="PEANUTS_TESTER_CACHE_DIR", app_name="peanuts-tester", error_cls=FormatError)
 
 
 def save_cache(report: UnifiedTestReport, *, cache_dir: Path | None = None) -> Path | None:
     """Atomically persist the full untruncated UnifiedTestReport to repo-scoped and latest caches."""
     try:
         base = cache_dir if cache_dir is not None else get_cache_dir()
-        payload = render_json(report)
-        root_path = Path(report.root)
-        repo_target = base / "reports" / _repo_cache_filename(root_path)
-        _atomic_write_text(repo_target, payload)
-        if report.coverage is not None:
-            cov_target = base / "reports" / _repo_cache_filename(root_path, slot="coverage")
-            _atomic_write_text(cov_target, payload)
-        _atomic_write_text(base / "latest.json", payload)
-        return repo_target
     except Exception as exc:
         print(f"peanuts-tester: warning: failed to write cache: {exc}", file=sys.stderr)
         return None
+    return save_cache_payload(
+        render_json(report),
+        root=Path(report.root),
+        cache_dir=base,
+        extra_slots=("coverage",) if report.coverage is not None else (),
+        tool_label="peanuts-tester",
+    )
 
 
 def parse_report_json(raw: str, source_label: str) -> UnifiedTestReport:
-    if not raw.strip():
-        raise FormatError(f"Empty JSON input from {source_label}")
-    try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-        raise FormatError(f"Invalid JSON from {source_label}: {exc}") from exc
-    return UnifiedTestReport.from_dict(data)
+    return _parse_report_json(raw, source_label, from_dict=UnifiedTestReport.from_dict, error_cls=FormatError)
 
 
 def load_cache(
@@ -732,29 +672,16 @@ def load_cache(
 ) -> UnifiedTestReport:
     """Load cached UnifiedTestReport for `root` (refusing cross-repo fallback unless `--latest`)."""
     base = cache_dir if cache_dir is not None else get_cache_dir()
-
-    if root is not None:
-        repo_path = base / "reports" / _repo_cache_filename(root, slot=slot)
-        if repo_path.is_file():
-            try:
-                raw = repo_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise FormatError(f"Failed to read cached report {repo_path}: {exc}") from exc
-            report = parse_report_json(raw, str(repo_path))
-            if Path(report.root).resolve() == root.resolve():
-                return report
-        if not allow_latest_fallback:
-            raise FormatError(
-                f"No cached tester report found for {root} under {base}. "
-                "Run `pter pytest` / `pter coverage` / `pter run` first, pass a JSON file / `-`, or pass `--latest`."
-            )
-
-    latest_path = base / "latest.json"
-    if latest_path.is_file():
-        try:
-            raw = latest_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise FormatError(f"Failed to read cached report {latest_path}: {exc}") from exc
-        return parse_report_json(raw, str(latest_path))
-
-    raise FormatError(f"No cached tester report found under {base}.")
+    return load_cache_report(
+        cache_dir=base,
+        root=root,
+        slot=slot,
+        allow_latest_fallback=allow_latest_fallback,
+        from_dict=UnifiedTestReport.from_dict,
+        error_cls=FormatError,
+        no_repo_cache_msg=(
+            f"No cached tester report found for {root} under {base}. "
+            "Run `pter pytest` / `pter coverage` / `pter run` first, pass a JSON file / `-`, or pass `--latest`."
+        ),
+        no_cache_msg=f"No cached tester report found under {base}.",
+    )

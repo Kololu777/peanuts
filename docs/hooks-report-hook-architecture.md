@@ -24,7 +24,6 @@
 flowchart LR
     subgraph CALLERS["呼び出し元"]
         CLI["AI CLI\n(agy / Claude Code / Codex)\nStop Hook stdin JSON"]
-        BROWSER["ブラウザ\n(ローカル HTML チューナー UI)"]
     end
 
     CFG["report-hook.toml\n(TOML 設定)"] --> CONF
@@ -37,22 +36,17 @@ flowchart LR
         STATE["state.py\nfired-turns / cooldowns\ngit-baselines / test-armed\ndecisions.jsonl"]
         PIPE["printer_test.py\nHook 実行パイプライン\ntest-fire / test-live"]
         GUIDE["guide.py\n導入手順書ジェネレータ"]
-        UI["ui_server.py + ui.html\nローカル HTTP UI (:8787)"]
 
         CONF --> PIPE
         CONF --> GUIDE
-        CONF --> UI
         PROV --> PIPE
         MET --> PIPE
         EVAL --> PIPE
         STATE <--> PIPE
-        UI --> PIPE
-        UI --> GUIDE
     end
 
     CLI -->|"stdin JSON"| PIPE
     PIPE -->|"stdout JSON (continue / block / {})"| CLI
-    BROWSER <-->|"HTTP /api/*"| UI
 ```
 
 ---
@@ -128,12 +122,11 @@ sequenceDiagram
 | **Metrics** | [metrics.py](../src/hooks/report_hook/metrics.py) | 3 CLI の transcript JSONL 方言解析、`.gitignore`＋glob 除外、リポジトリ単位 git スナップショット＆差分計算 |
 | **Evaluator** | [evaluator.py](../src/hooks/report_hook/evaluator.py) | `any` (OR) / `all` (AND) の閾値評価とプレースホルダ安全展開による誘導メッセージ生成 |
 | **State** | [state.py](../src/hooks/report_hook/state.py) | 状態 JSON / JSONL の原子的読み書きとローテーション |
-| **Pipeline & Printer Test** | [printer_test.py](../src/hooks/report_hook/printer_test.py) | Hook 実行本体 `run_hook_pipeline()`、18 ケースのオフライン契約テスト `test-fire`、実 CLI を起動してレシート検証する `test-live` |
+| **Pipeline & Printer Test** | [printer_test.py](../src/hooks/report_hook/printer_test.py) | Hook 実行本体 `run_hook_pipeline()`、15 ケースのオフライン契約テスト `test-fire`、実 CLI を起動してレシート検証する `test-live` |
 | **Guide** | [guide.py](../src/hooks/report_hook/guide.py) | 対象 CLI 向けの導入手順書ジェネレータ（`uvx` ハッシュ固定または任意コマンド対応） |
-| **UI Server** | [ui_server.py](../src/hooks/report_hook/ui_server.py) / [ui.html](../src/hooks/report_hook/ui.html) | `ThreadingHTTPServer` ベースのローカルチューナー UI（設定編集・シミュレータ・手順書・テスト・履歴リプレイ） |
-| **CLI** | [cli.py](../src/hooks/report_hook/cli.py) / [__main__.py](../src/hooks/report_hook/__main__.py) | `init` / `validate` / `run` / `guide` / `test-fire` / `test-arm` / `test-status` / `test-live` / `history` / `ui` サブコマンド |
+| **CLI** | [cli.py](../src/hooks/report_hook/cli.py) / [__main__.py](../src/hooks/report_hook/__main__.py) | `init` / `validate` / `run` / `guide` / `test-fire` / `test-arm` / `test-status` / `test-live` / `history` サブコマンド |
 
 ### 自動テスト (`tests/hooks/report_hook/`)
 
-- `test_config.py` / `test_metrics.py` / `test_evaluator_and_pipeline.py` / `test_guide_and_cli.py` / `test_ui_server.py` で設定・計測・判定・ループ防止・UI API・CLI を網羅。
+- `test_config.py` / `test_metrics.py` / `test_evaluator_and_pipeline.py` / `test_guide_and_cli.py` で設定・計測・判定・ループ防止・CLI を網羅。
 - `test_independence.py` の AST 解析により、標準ライブラリ＋`hooks.report_hook` 以外の import 禁止を保証。

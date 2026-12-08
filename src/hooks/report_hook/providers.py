@@ -178,27 +178,3 @@ def format_stop_response(provider: ProviderName, *, fire: bool, reason: str = ""
 def trigger_decision_value(provider: ProviderName) -> str:
     """Return the expected JSON `decision` string when a Stop hook triggers."""
     return "continue" if provider == "agy" else "block"
-
-
-def format_session_start_response(provider: ProviderName, *, message: str) -> dict[str, object]:
-    """Build the provider-specific stdout JSON response for a SessionStart hook."""
-    cleaned = message.strip()
-    if not cleaned:
-        return {}
-    if provider == "agy":
-        return {
-            "injectSteps": [
-                {
-                    "systemMessage": {
-                        "systemMessage": cleaned,
-                    }
-                }
-            ]
-        }
-    # Claude Code & Codex CLI both expect hookSpecificOutput.additionalContext
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": cleaned,
-        }
-    }

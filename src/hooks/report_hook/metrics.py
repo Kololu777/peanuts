@@ -9,6 +9,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -378,128 +379,115 @@ _SHELL_TOOL_NAMES = frozenset(
 )
 
 
-def parse_transcript_turn_edits(
-    transcript_path: Path | None,
+@dataclass(frozen=True)
+class TranscriptAnalysis:
+    """Turn metrics, edits, fingerprint, and subagent flag extracted in a single transcript pass."""
+
+    transcript_found: bool = False
+    is_subagent: bool = False
+    turn_fingerprint: str = ""
+    duration_seconds: float = 0.0
+    tool_calls: int = 0
+    assistant_turns: int = 0
+    edited_files: int = 0
+    edited_lines: int = 0
+    used_shell_tool: bool = False
+
+
+def _extract_entry_edits(
+    entry: dict[str, object],
     *,
-    cwd: Path | None = None,
-    exclude_paths: tuple[str, ...] = (),
-) -> tuple[int, int, bool]:
-    """Return `(changed_files, changed_lines, used_shell_tool)` for the latest human user turn."""
-    if transcript_path is None or not transcript_path.is_file():
-        return 0, 0, False
-
-    entries: list[dict[str, object]] = []
-    try:
-        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    parsed = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict):
-                    entries.append(parsed)
-    except OSError:
-        return 0, 0, False
-
-    if not entries:
-        return 0, 0, False
-
-    last_user_idx = 0
-    for idx, entry in enumerate(entries):
-        if _is_user_turn_start(entry):
-            last_user_idx = idx
-
-    edited_files: set[str] = set()
+    cwd: Path | None,
+    exclude_paths: tuple[str, ...],
+    edited_files: set[str],
+) -> tuple[int, bool]:
+    """Extract `(changed_lines, used_shell_tool)` from one transcript JSONL entry."""
     changed_lines = 0
     used_shell_tool = False
 
-    for entry in entries[last_user_idx:]:
-        # AGY: tool_calls: [{name, args}]
-        raw_tcs = entry.get("tool_calls")
-        if isinstance(raw_tcs, list):
-            for tc in raw_tcs:
-                if isinstance(tc, dict) and isinstance(tc.get("name"), str):
-                    tname = tc["name"]
+    # AGY: tool_calls: [{name, args}]
+    raw_tcs = entry.get("tool_calls")
+    if isinstance(raw_tcs, list):
+        for tc in raw_tcs:
+            if isinstance(tc, dict) and isinstance(tc.get("name"), str):
+                tname = tc["name"]
+                if tname.lower() in _SHELL_TOOL_NAMES:
+                    used_shell_tool = True
+                changed_lines += _record_tool_edit(
+                    tname,
+                    tc.get("args"),
+                    cwd=cwd,
+                    exclude_paths=exclude_paths,
+                    edited_files=edited_files,
+                )
+
+    # Claude Code: message.content / content blocks with type == "tool_use"
+    for container in (entry.get("message"), entry):
+        if not isinstance(container, dict):
+            continue
+        content = container.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                    tname = block["name"]
                     if tname.lower() in _SHELL_TOOL_NAMES:
                         used_shell_tool = True
                     changed_lines += _record_tool_edit(
                         tname,
-                        tc.get("args"),
+                        block.get("input"),
                         cwd=cwd,
                         exclude_paths=exclude_paths,
                         edited_files=edited_files,
                     )
 
-        # Claude Code: message.content / content blocks with type == "tool_use"
-        for container in (entry.get("message"), entry):
-            if not isinstance(container, dict):
-                continue
-            content = container.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if (
-                        isinstance(block, dict)
-                        and block.get("type") == "tool_use"
-                        and isinstance(block.get("name"), str)
-                    ):
-                        tname = block["name"]
-                        if tname.lower() in _SHELL_TOOL_NAMES:
-                            used_shell_tool = True
-                        changed_lines += _record_tool_edit(
-                            tname,
-                            block.get("input"),
-                            cwd=cwd,
-                            exclude_paths=exclude_paths,
-                            edited_files=edited_files,
-                        )
+    # Codex CLI: response_item with function_call / custom_tool_call / local_shell_call
+    if entry.get("type") == "response_item":
+        payload = entry.get("payload")
+        if isinstance(payload, dict):
+            ptype = payload.get("type")
+            if ptype == "local_shell_call":
+                used_shell_tool = True
+            elif ptype in ("function_call", "custom_tool_call"):
+                tname = payload.get("name")
+                if isinstance(tname, str):
+                    if tname.lower() in _SHELL_TOOL_NAMES:
+                        used_shell_tool = True
+                    raw_arg = payload.get("input") if "input" in payload else payload.get("arguments")
+                    changed_lines += _record_tool_edit(
+                        tname,
+                        raw_arg,
+                        cwd=cwd,
+                        exclude_paths=exclude_paths,
+                        edited_files=edited_files,
+                    )
 
-        # Codex CLI: response_item with function_call / custom_tool_call / local_shell_call
-        if entry.get("type") == "response_item":
-            payload = entry.get("payload")
-            if isinstance(payload, dict):
-                ptype = payload.get("type")
-                if ptype == "local_shell_call":
-                    used_shell_tool = True
-                elif ptype in ("function_call", "custom_tool_call"):
-                    tname = payload.get("name")
-                    if isinstance(tname, str):
-                        if tname.lower() in _SHELL_TOOL_NAMES:
-                            used_shell_tool = True
-                        raw_arg = payload.get("input") if "input" in payload else payload.get("arguments")
-                        changed_lines += _record_tool_edit(
-                            tname,
-                            raw_arg,
-                            cwd=cwd,
-                            exclude_paths=exclude_paths,
-                            edited_files=edited_files,
-                        )
-
-    return len(edited_files), changed_lines, used_shell_tool
+    return changed_lines, used_shell_tool
 
 
-def _is_agent_message_turn_start(entry: dict[str, object]) -> bool:
-    """Detect an agent-to-agent delegation message (e.g. AGY subagent invocation)."""
-    if entry.get("type") != "SYSTEM_MESSAGE":
-        return False
-    if entry.get("source") not in (None, "SYSTEM"):
-        return False
-    content = entry.get("content")
-    if not isinstance(content, str) or "Stop hook blocked termination:" in content:
-        return False
-    return _AGENT_MESSAGE_RE.search(content) is not None
-
-
-def detect_subagent_in_transcript(transcript_path: Path | None) -> bool:
-    """Return True if `transcript_path` clearly belongs to a subagent session."""
+def analyze_transcript(
+    transcript_path: Path | None,
+    *,
+    cwd: Path | None = None,
+    exclude_paths: tuple[str, ...] = (),
+    now: datetime | None = None,
+    include_edits: bool = True,
+) -> TranscriptAnalysis:
+    """Parse `transcript_path` in a single pass and return all subagent, fingerprint, and turn metrics."""
     if transcript_path is None or not transcript_path.is_file():
-        return False
+        return TranscriptAnalysis()
 
     saw_non_sidechain_user = False
     saw_sidechain = False
     saw_agent_message = False
+
+    last_user_idx = -1
+    last_user_ts = ""
+    last_msg_idx = -1
+    last_msg_ts = ""
+    first_entry_ts = ""
+    entry_count = 0
+    turn_entries: list[dict[str, object]] = []
+
     try:
         with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -512,104 +500,66 @@ def detect_subagent_in_transcript(transcript_path: Path | None) -> bool:
                     continue
                 if not isinstance(parsed, dict):
                     continue
+
                 is_sidechain = parsed.get("isSidechain") is True
                 if is_sidechain:
                     saw_sidechain = True
-                if _is_user_turn_start(parsed) and not is_sidechain:
+
+                is_user_start = _is_user_turn_start(parsed)
+                if is_user_start and not is_sidechain:
                     saw_non_sidechain_user = True
-                if _is_agent_message_turn_start(parsed):
+
+                is_agent_msg = _is_agent_message_turn_start(parsed)
+                if is_agent_msg:
                     saw_agent_message = True
-    except OSError:
-        return False
 
-    if saw_non_sidechain_user:
-        return False
-    return saw_agent_message or saw_sidechain
-
-
-def extract_turn_fingerprint(transcript_path: Path | None) -> str:
-    """Return a stable identifier for the latest turn in `transcript_path`."""
-    if transcript_path is None or not transcript_path.is_file():
-        return ""
-    last_user_idx = -1
-    last_user_ts = ""
-    last_msg_idx = -1
-    last_msg_ts = ""
-    first_ts = ""
-    entry_count = 0
-    try:
-        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    parsed = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict):
+                if is_user_start:
                     ts = _extract_timestamp(parsed)
                     ts_str = ts.isoformat() if ts is not None else ""
                     if entry_count == 0:
-                        first_ts = ts_str
-                    if _is_user_turn_start(parsed):
-                        last_user_idx = entry_count
-                        last_user_ts = ts_str
-                    elif _is_agent_message_turn_start(parsed):
+                        first_entry_ts = ts_str
+                    last_user_idx = entry_count
+                    last_user_ts = ts_str
+                    turn_entries = [parsed]
+                else:
+                    if entry_count == 0:
+                        ts = _extract_timestamp(parsed)
+                        first_entry_ts = ts.isoformat() if ts is not None else ""
+                    if is_agent_msg:
+                        ts = _extract_timestamp(parsed)
                         last_msg_idx = entry_count
-                        last_msg_ts = ts_str
-                    entry_count += 1
+                        last_msg_ts = ts.isoformat() if ts is not None else ""
+                    turn_entries.append(parsed)
+
+                entry_count += 1
     except OSError:
-        return ""
+        return TranscriptAnalysis()
+
+    is_subagent = False if saw_non_sidechain_user else (saw_agent_message or saw_sidechain)
+
     if last_user_idx >= 0:
-        return f"u{last_user_idx}:{last_user_ts}"
-    if last_msg_idx >= 0:
-        return f"m{last_msg_idx}:{last_msg_ts}"
-    if entry_count > 0:
-        return f"s0:{first_ts}"
-    return ""
+        turn_fingerprint = f"u{last_user_idx}:{last_user_ts}"
+    elif last_msg_idx >= 0:
+        turn_fingerprint = f"m{last_msg_idx}:{last_msg_ts}"
+    elif entry_count > 0:
+        turn_fingerprint = f"s0:{first_entry_ts}"
+    else:
+        turn_fingerprint = ""
 
-
-def parse_transcript_metrics(
-    transcript_path: Path | None,
-    *,
-    now: datetime | None = None,
-) -> tuple[float, int, int, bool]:
-    """Return `(duration_seconds, tool_calls, assistant_turns, transcript_found)` for the latest turn."""
-    if transcript_path is None or not transcript_path.is_file():
-        return 0.0, 0, 0, False
-
-    entries: list[dict[str, object]] = []
-    try:
-        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    parsed = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict):
-                    entries.append(parsed)
-    except OSError:
-        return 0.0, 0, 0, False
-
-    if not entries:
-        return 0.0, 0, 0, True
-
-    # Find the start of the latest human user turn
-    last_user_idx = 0
-    for idx, entry in enumerate(entries):
-        if _is_user_turn_start(entry):
-            last_user_idx = idx
-
-    turn_entries = entries[last_user_idx:]
+    if not turn_entries:
+        return TranscriptAnalysis(
+            transcript_found=True,
+            is_subagent=is_subagent,
+            turn_fingerprint=turn_fingerprint,
+        )
 
     tool_calls = 0
     assistant_turns = 0
     first_ts: datetime | None = None
     last_ts: datetime | None = None
+    edited_files: set[str] = set()
+    edited_lines = 0
+    used_shell_tool = False
 
     for entry in turn_entries:
         tool_calls += _count_tool_calls_in_entry(entry)
@@ -620,6 +570,16 @@ def parse_transcript_metrics(
             if first_ts is None:
                 first_ts = ts
             last_ts = ts
+        if include_edits:
+            delta_lines, entry_shell = _extract_entry_edits(
+                entry,
+                cwd=cwd,
+                exclude_paths=exclude_paths,
+                edited_files=edited_files,
+            )
+            edited_lines += delta_lines
+            if entry_shell:
+                used_shell_tool = True
 
     duration_seconds = 0.0
     if first_ts is not None:
@@ -628,7 +588,29 @@ def parse_transcript_metrics(
             end_ts = last_ts
         duration_seconds = max(0.0, (end_ts - first_ts).total_seconds())
 
-    return duration_seconds, tool_calls, assistant_turns, True
+    return TranscriptAnalysis(
+        transcript_found=True,
+        is_subagent=is_subagent,
+        turn_fingerprint=turn_fingerprint,
+        duration_seconds=duration_seconds,
+        tool_calls=tool_calls,
+        assistant_turns=assistant_turns,
+        edited_files=len(edited_files),
+        edited_lines=edited_lines,
+        used_shell_tool=used_shell_tool,
+    )
+
+
+def _is_agent_message_turn_start(entry: dict[str, object]) -> bool:
+    """Detect an agent-to-agent delegation message (e.g. AGY subagent invocation)."""
+    if entry.get("type") != "SYSTEM_MESSAGE":
+        return False
+    if entry.get("source") not in (None, "SYSTEM"):
+        return False
+    content = entry.get("content")
+    if not isinstance(content, str) or "Stop hook blocked termination:" in content:
+        return False
+    return _AGENT_MESSAGE_RE.search(content) is not None
 
 
 def _glob_to_regex(pattern: str) -> str:
@@ -676,13 +658,9 @@ def _glob_to_regex(pattern: str) -> str:
     return "".join(out)
 
 
-def matches_exclude_patterns(rel_path: str, patterns: tuple[str, ...]) -> bool:
-    """Evaluate `.gitignore` + glob exclude patterns against a repo-relative POSIX path."""
-    normalized = rel_path.replace("\\", "/").lstrip("./")
-    if not normalized or not patterns:
-        return False
-
-    excluded = False
+@lru_cache(maxsize=64)
+def _compile_exclude_patterns(patterns: tuple[str, ...]) -> tuple[tuple[re.Pattern[str], bool], ...]:
+    compiled: list[tuple[re.Pattern[str], bool]] = []
     for raw in patterns:
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -712,7 +690,19 @@ def matches_exclude_patterns(rel_path: str, patterns: tuple[str, ...]) -> bool:
         else:
             regex = f"^{core}(?:/.*)?$" if (anchored or has_slash) else f"(?:^|/){core}(?:/.*)?$"
 
-        if re.search(regex, normalized) is not None:
+        compiled.append((re.compile(regex), negated))
+    return tuple(compiled)
+
+
+def matches_exclude_patterns(rel_path: str, patterns: tuple[str, ...]) -> bool:
+    """Evaluate `.gitignore` + glob exclude patterns against a repo-relative POSIX path."""
+    normalized = rel_path.replace("\\", "/").lstrip("./")
+    if not normalized or not patterns:
+        return False
+
+    excluded = False
+    for compiled_re, negated in _compile_exclude_patterns(patterns):
+        if compiled_re.search(normalized) is not None:
             excluded = not negated
 
     return excluded
@@ -816,20 +806,22 @@ def collect_git_snapshot(
     if cwd is None or not cwd.is_dir():
         return {}, False
 
-    inside = _run_git(["rev-parse", "--is-inside-work-tree"], cwd, timeout)
-    if inside is None or inside.returncode != 0 or inside.stdout.strip() != "true":
+    rev_proc = _run_git(["rev-parse", "--is-inside-work-tree", "--show-toplevel"], cwd, timeout)
+    if rev_proc is None or rev_proc.returncode != 0:
         return {}, False
-
-    top_proc = _run_git(["rev-parse", "--show-toplevel"], cwd, timeout)
-    repo_root = (
-        Path(top_proc.stdout.strip()) if (top_proc and top_proc.returncode == 0 and top_proc.stdout.strip()) else cwd
-    )
+    rev_lines = [line.strip() for line in rev_proc.stdout.splitlines() if line.strip()]
+    if not rev_lines or rev_lines[0] != "true":
+        return {}, False
+    repo_root = Path(rev_lines[1]) if len(rev_lines) >= 2 else cwd
 
     status_args = ["status", "--porcelain=v1", "--untracked-files=all" if include_untracked else "--untracked-files=no"]
     if not respect_gitignore and include_untracked:
         status_args.append("--ignored=matching")
     status_proc = _run_git(status_args, repo_root, timeout)
     if status_proc is None or status_proc.returncode != 0:
+        return {}, True
+
+    if not status_proc.stdout.strip():
         return {}, True
 
     candidate_files: list[tuple[str, str]] = []
@@ -845,8 +837,11 @@ def collect_git_snapshot(
             continue
         candidate_files.append((code, path_part))
 
+    if not candidate_files:
+        return {}, True
+
     ignored_paths: set[str] = set()
-    if respect_gitignore and candidate_files:
+    if respect_gitignore:
         ignored_paths = _git_ignored_paths(repo_root, [p for _, p in candidate_files], timeout)
 
     changed_file_set: set[str] = set()
@@ -871,19 +866,21 @@ def collect_git_snapshot(
         if code in ("??", "!!"):
             untracked_set.add(path_part)
 
+    if not changed_file_set:
+        return {}, True
+
     numstat: dict[str, tuple[int, int]] = {}
-    has_head = _run_git(["rev-parse", "--verify", "HEAD"], repo_root, timeout)
-    if has_head is not None and has_head.returncode == 0:
+    if len(changed_file_set) > len(untracked_set):
         diff_proc = _run_git(["diff", "HEAD", "--numstat"], repo_root, timeout)
         if diff_proc is not None and diff_proc.returncode == 0:
             numstat = _parse_numstat_map(diff_proc.stdout, exclude_paths, ignored_paths)
-    else:
-        for diff_args in (["diff", "--numstat"], ["diff", "--cached", "--numstat"]):
-            diff_proc = _run_git(diff_args, repo_root, timeout)
-            if diff_proc is not None and diff_proc.returncode == 0:
-                for rel, (a, d) in _parse_numstat_map(diff_proc.stdout, exclude_paths, ignored_paths).items():
-                    pa, pd = numstat.get(rel, (0, 0))
-                    numstat[rel] = (pa + a, pd + d)
+        else:
+            for diff_args in (["diff", "--numstat"], ["diff", "--cached", "--numstat"]):
+                fallback_proc = _run_git(diff_args, repo_root, timeout)
+                if fallback_proc is not None and fallback_proc.returncode == 0:
+                    for rel, (a, d) in _parse_numstat_map(fallback_proc.stdout, exclude_paths, ignored_paths).items():
+                        pa, pd = numstat.get(rel, (0, 0))
+                        numstat[rel] = (pa + a, pd + d)
 
     snapshot: dict[str, dict[str, object]] = {}
     for rel in sorted(changed_file_set):
@@ -936,35 +933,6 @@ def compute_git_delta(
     return files, lines
 
 
-def collect_git_metrics(
-    cwd: Path | None,
-    *,
-    exclude_paths: tuple[str, ...] = (),
-    respect_gitignore: bool = True,
-    include_untracked: bool = True,
-    timeout: float = 3.0,
-) -> tuple[int, int, bool]:
-    """Return repo-wide `(changed_files, changed_lines, git_available)` for the git repository at `cwd`."""
-    snapshot, git_ok = collect_git_snapshot(
-        cwd,
-        exclude_paths=exclude_paths,
-        respect_gitignore=respect_gitignore,
-        include_untracked=include_untracked,
-        timeout=timeout,
-    )
-    if not git_ok:
-        return 0, 0, False
-    total_lines = 0
-    for item in snapshot.values():
-        a = item.get("added")
-        d = item.get("deleted")
-        if isinstance(a, int):
-            total_lines += a
-        if isinstance(d, int):
-            total_lines += d
-    return len(snapshot), total_lines, True
-
-
 def collect_turn_metrics(
     *,
     transcript_path: Path | None,
@@ -975,33 +943,54 @@ def collect_turn_metrics(
     diff_scope: Literal["turn", "repo"] = "turn",
     previous_git_snapshot: dict[str, dict[str, object]] | None = None,
     now: datetime | None = None,
+    transcript_analysis: TranscriptAnalysis | None = None,
 ) -> tuple[TurnMetrics, dict[str, dict[str, object]]]:
     """Collect turn metrics and the current git snapshot for updating the per-turn baseline."""
-    duration_seconds, tool_calls, assistant_turns, transcript_found = parse_transcript_metrics(
-        transcript_path,
-        now=now,
+    analysis = (
+        transcript_analysis
+        if transcript_analysis is not None
+        else analyze_transcript(
+            transcript_path,
+            cwd=cwd,
+            exclude_paths=exclude_paths,
+            now=now,
+            include_edits=(diff_scope == "turn"),
+        )
     )
-    turn_fingerprint = extract_turn_fingerprint(transcript_path) if transcript_found else ""
-    current_snapshot, git_available = collect_git_snapshot(
-        cwd,
-        exclude_paths=exclude_paths,
-        respect_gitignore=respect_gitignore,
-        include_untracked=include_untracked,
+
+    # Fast path: in per-turn mode, when a transcript exists, no edit/shell tools ran in this turn,
+    # and a repo git baseline already exists, skip spawning git subprocesses & hashing dirty files.
+    skip_git = (
+        diff_scope == "turn"
+        and analysis.transcript_found
+        and not analysis.used_shell_tool
+        and analysis.edited_files == 0
+        and previous_git_snapshot is not None
     )
+
+    if skip_git:
+        assert previous_git_snapshot is not None
+        current_snapshot = previous_git_snapshot
+        git_available = True
+    else:
+        current_snapshot, git_available = collect_git_snapshot(
+            cwd,
+            exclude_paths=exclude_paths,
+            respect_gitignore=respect_gitignore,
+            include_untracked=include_untracked,
+        )
 
     if diff_scope == "repo":
         changed_files = len(current_snapshot)
         changed_lines = sum(_stat_int(v, "added") + _stat_int(v, "deleted") for v in current_snapshot.values())
     else:
-        tr_files, tr_lines, used_shell_tool = parse_transcript_turn_edits(
-            transcript_path,
-            cwd=cwd,
-            exclude_paths=exclude_paths,
-        )
+        tr_files = analysis.edited_files
+        tr_lines = analysis.edited_lines
+        used_shell_tool = analysis.used_shell_tool
         # Only consult repo git-delta when a shell command ran in this turn (or no transcript exists);
         # otherwise rely strictly on this turn's transcript edits so parallel agents or human edits
         # in the same repo cannot cause false fires on read-only / zero-tool turns like `ping`.
-        if previous_git_snapshot is not None and (used_shell_tool or not transcript_found):
+        if previous_git_snapshot is not None and (used_shell_tool or not analysis.transcript_found):
             gd_files, gd_lines = compute_git_delta(current_snapshot, previous_git_snapshot)
             changed_files = max(tr_files, gd_files)
             changed_lines = max(tr_lines, gd_lines)
@@ -1010,13 +999,13 @@ def collect_turn_metrics(
             changed_lines = tr_lines
 
     metrics = TurnMetrics(
-        duration_seconds=duration_seconds,
-        tool_calls=tool_calls,
-        assistant_turns=assistant_turns,
+        duration_seconds=analysis.duration_seconds,
+        tool_calls=analysis.tool_calls,
+        assistant_turns=analysis.assistant_turns,
         changed_files=changed_files,
         changed_lines=changed_lines,
-        transcript_found=transcript_found,
+        transcript_found=analysis.transcript_found,
         git_available=git_available,
-        turn_fingerprint=turn_fingerprint,
+        turn_fingerprint=analysis.turn_fingerprint if analysis.transcript_found else "",
     )
     return metrics, current_snapshot

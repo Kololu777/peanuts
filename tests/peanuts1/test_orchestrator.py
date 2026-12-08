@@ -1145,7 +1145,6 @@ async def test_default_provider_is_agy_and_delegates_to_claude_on_request(tmp_pa
         enable_worktrees=False,
     )
     assert cfg.resolve_root_provider() == "agy"
-    assert cfg.resolve_child_provider() == "agy"
 
     agy_runner = _StubRunner("agy")
     claude_runner = _StubRunner("claude")

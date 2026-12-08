@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
-import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,25 +11,23 @@ from pathlib import Path
 from hooks.report_hook.config import ReportHookConfig, StateConfig
 from hooks.report_hook.evaluator import (
     build_artifact_target_path,
-    build_session_start_message,
     evaluate_trigger,
 )
 from hooks.report_hook.metrics import (
     TurnMetrics,
+    analyze_transcript,
     collect_turn_metrics,
-    detect_subagent_in_transcript,
-    extract_turn_fingerprint,
 )
 from hooks.report_hook.providers import (
     ALL_PROVIDERS,
     ProviderChoice,
     ProviderName,
-    format_session_start_response,
     format_stop_response,
     parse_provider_input,
     trigger_decision_value,
 )
 from hooks.report_hook.state import (
+    ARMED_FILENAME,
     TestReceipt,
     append_decision_log,
     arm_printer_test,
@@ -56,24 +51,6 @@ def build_printer_test_reason(test_id: str) -> str:
         "フックの発火確認に成功しました。報告書は作成せず、"
         f"「PRINTER TEST OK ({test_id})」とだけ返答して終了してください。"
     )
-
-
-def run_session_start_pipeline(
-    cfg: ReportHookConfig,
-    raw_payload: dict[str, object],
-    *,
-    provider: ProviderChoice = "auto",
-) -> dict[str, object]:
-    """Run the SessionStart hook pipeline returning provider-specific context injection JSON."""
-    inp = parse_provider_input(raw_payload, provider=provider)
-    if not cfg.enabled or not cfg.artifacts.inject_on_session_start or cfg.artifacts.dir is None:
-        return {}
-    try:
-        cfg.artifacts.dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    msg = build_session_start_message(cfg.artifacts.dir)
-    return format_session_start_response(inp.provider, message=msg)
 
 
 def run_hook_pipeline(
@@ -119,8 +96,8 @@ def run_hook_pipeline(
         _log(fired=False, kind="guard", skip_reason=inp.skip_reason)
         return format_stop_response(inp.provider, fire=False)
 
-    # 1a. Skip subagent & explicit read-only sessions (prevents background/read-only workers from blocking)
-    if cfg.trigger.skip_subagents and (inp.is_subagent or detect_subagent_in_transcript(inp.transcript_path)):
+    # 1a. Payload-level subagent & read-only guards (avoid reading transcript when already known)
+    if cfg.trigger.skip_subagents and inp.is_subagent:
         _log(fired=False, kind="guard", skip_reason="subagent")
         return format_stop_response(inp.provider, fire=False)
 
@@ -128,17 +105,39 @@ def run_hook_pipeline(
         _log(fired=False, kind="guard", skip_reason="read_only")
         return format_stop_response(inp.provider, fire=False)
 
-    # 1b. Per-turn idempotency guard (prevents infinite loops even if a CLI omits continuationActive/stop_hook_active
+    # 1b. Fast-path disabled / cooldown checks before parsing transcript (unless a printer test is armed)
+    armed_exists = (state_dir / ARMED_FILENAME).is_file()
+    if not armed_exists:
+        if not cfg.enabled:
+            _log(fired=False, kind="disabled", skip_reason="config_disabled")
+            return format_stop_response(inp.provider, fire=False)
+        if is_in_cooldown(state_dir, inp.conversation_id, cfg.trigger.cooldown_seconds, now=ref_now):
+            _log(fired=False, kind="cooldown", skip_reason="cooldown_active")
+            return format_stop_response(inp.provider, fire=False)
+
+    # 1c. Parse transcript in a single pass (subagent detection + turn fingerprint + turn metrics/edits)
+    analysis = analyze_transcript(
+        inp.transcript_path,
+        cwd=inp.cwd,
+        exclude_paths=cfg.trigger.exclude_paths,
+        now=ref_now,
+        include_edits=(cfg.trigger.diff_scope == "turn"),
+    )
+
+    if cfg.trigger.skip_subagents and analysis.is_subagent:
+        _log(fired=False, kind="guard", skip_reason="subagent")
+        return format_stop_response(inp.provider, fire=False)
+
+    # 1d. Per-turn idempotency guard (prevents infinite loops even if a CLI omits continuationActive/stop_hook_active
     #     or when a transcript has no human USER_INPUT entries)
-    turn_fp = extract_turn_fingerprint(inp.transcript_path)
-    effective_fp = turn_fp or "no_transcript"
+    effective_fp = analysis.turn_fingerprint or "no_transcript"
     turn_key = f"{inp.provider}:{inp.conversation_id}:{effective_fp}" if inp.conversation_id else ""
     if turn_key and has_fired_for_turn(state_dir, turn_key):
         _log(fired=False, kind="guard", skip_reason="already_fired_for_turn")
         return format_stop_response(inp.provider, fire=False)
 
     # 2. Check one-shot armed printer test before normal threshold evaluation
-    armed = consume_armed_test(state_dir, provider=inp.provider, now=ref_now)
+    armed = consume_armed_test(state_dir, provider=inp.provider, now=ref_now) if armed_exists else None
     if armed is not None:
         decision = trigger_decision_value(inp.provider)
         if turn_key:
@@ -161,13 +160,13 @@ def run_hook_pipeline(
             reason=build_printer_test_reason(armed.test_id),
         )
 
-    # 3. Respect global enabled flag
+    # 3. Respect global enabled flag (when armed file existed for another provider / expired)
     if not cfg.enabled:
         _log(fired=False, kind="disabled", skip_reason="config_disabled")
         return format_stop_response(inp.provider, fire=False)
 
-    # 4. Respect per-conversation cooldown
-    if is_in_cooldown(state_dir, inp.conversation_id, cfg.trigger.cooldown_seconds, now=ref_now):
+    # 4. Respect per-conversation cooldown (when armed file existed for another provider / expired)
+    if armed_exists and is_in_cooldown(state_dir, inp.conversation_id, cfg.trigger.cooldown_seconds, now=ref_now):
         _log(fired=False, kind="cooldown", skip_reason="cooldown_active")
         return format_stop_response(inp.provider, fire=False)
 
@@ -186,9 +185,10 @@ def run_hook_pipeline(
         diff_scope=cfg.trigger.diff_scope,
         previous_git_snapshot=prev_snapshot,
         now=ref_now,
+        transcript_analysis=analysis,
     )
-    # Persist current git snapshot so the next turn measures only new changes since this turn
-    if baseline_key and metrics.git_available:
+    # Persist current git snapshot only when git was actually re-sampled
+    if baseline_key and metrics.git_available and current_snapshot is not prev_snapshot:
         write_git_baseline(state_dir, baseline_key, current_snapshot, now=ref_now)
 
     artifact_path: Path | None = None
@@ -356,6 +356,8 @@ def _write_synthetic_transcript(
 
 
 def _init_synthetic_git_repo(repo_dir: Path, *, num_files: int, total_lines: int) -> None:
+    import subprocess
+
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
@@ -405,6 +407,8 @@ def run_offline_printer_tests(
     providers: tuple[ProviderName, ...] = ALL_PROVIDERS,
 ) -> list[PrinterCheckItem]:
     """Run synthetic end-to-end contract checks for each provider in an isolated temp dir."""
+    import tempfile
+
     results: list[PrinterCheckItem] = []
     now = datetime.now(UTC)
     active_thresholds = cfg.trigger.active_thresholds()
@@ -617,52 +621,6 @@ def run_offline_printer_tests(
                     )
                 )
 
-            # 6. SessionStart injection contract
-            ss_out = run_session_start_pipeline(
-                isolated_cfg,
-                _synthetic_payload(prov, transcript_path=small_transcript, cwd=empty_cwd, loop_active=False),
-                provider=prov,
-            )
-            if not cfg.enabled or not cfg.artifacts.inject_on_session_start or cfg.artifacts.dir is None:
-                results.append(
-                    PrinterCheckItem(
-                        provider=prov,
-                        scenario="session_start",
-                        passed=(ss_out == {}),
-                        detail="SessionStart disabled or artifacts.dir unset ({})",
-                    )
-                )
-            else:
-                dir_str = str(cfg.artifacts.dir)
-                if prov == "agy":
-                    steps = ss_out.get("injectSteps")
-                    ss_ok = (
-                        isinstance(steps, list)
-                        and len(steps) == 1
-                        and isinstance(steps[0], dict)
-                        and isinstance(steps[0].get("systemMessage"), dict)
-                        and dir_str in str(steps[0]["systemMessage"].get("systemMessage", ""))
-                    )
-                else:
-                    hso = ss_out.get("hookSpecificOutput")
-                    ss_ok = (
-                        isinstance(hso, dict)
-                        and hso.get("hookEventName") == "SessionStart"
-                        and dir_str in str(hso.get("additionalContext", ""))
-                    )
-                results.append(
-                    PrinterCheckItem(
-                        provider=prov,
-                        scenario="session_start",
-                        passed=ss_ok,
-                        detail=(
-                            f"SessionStart injects artifacts.dir ({dir_str})"
-                            if ss_ok
-                            else f"SessionStart contract mismatch: {ss_out}"
-                        ),
-                    )
-                )
-
     return results
 
 
@@ -673,8 +631,6 @@ class LivePrinterTestResult:
     provider: ProviderName
     test_id: str
     passed: bool
-    cli_command: tuple[str, ...]
-    cli_returncode: int | None
     receipt: TestReceipt | None
     echoed_ack: bool
     message: str
@@ -697,6 +653,10 @@ def run_live_printer_test(
     cwd: Path | None = None,
 ) -> LivePrinterTestResult:
     """Arm a one-shot test, invoke the real CLI, and verify the Stop hook actually fired."""
+    import shutil
+    import subprocess
+    import tempfile
+
     cmd = _live_cli_command(provider)
     binary = cmd[0]
     if shutil.which(binary) is None:
@@ -704,8 +664,6 @@ def run_live_printer_test(
             provider=provider,
             test_id="",
             passed=False,
-            cli_command=cmd,
-            cli_returncode=None,
             receipt=None,
             echoed_ack=False,
             message=f"CLI binary {binary!r} was not found on PATH.",
@@ -737,8 +695,6 @@ def run_live_printer_test(
                 provider=provider,
                 test_id=armed.test_id,
                 passed=False,
-                cli_command=cmd,
-                cli_returncode=None,
                 receipt=read_test_receipt(cfg.state.state_dir),
                 echoed_ack=False,
                 message=f"CLI timed out after {timeout_seconds:.0f}s before completing the printer test.",
@@ -749,8 +705,6 @@ def run_live_printer_test(
                 provider=provider,
                 test_id=armed.test_id,
                 passed=False,
-                cli_command=cmd,
-                cli_returncode=None,
                 receipt=None,
                 echoed_ack=False,
                 message=f"Failed to execute {binary!r}: {exc}",
@@ -770,8 +724,6 @@ def run_live_printer_test(
             provider=provider,
             test_id=armed.test_id,
             passed=False,
-            cli_command=cmd,
-            cli_returncode=proc.returncode,
             receipt=receipt,
             echoed_ack=echoed_ack,
             message=(
@@ -784,8 +736,6 @@ def run_live_printer_test(
         provider=provider,
         test_id=armed.test_id,
         passed=True,
-        cli_command=cmd,
-        cli_returncode=proc.returncode,
         receipt=receipt,
         echoed_ack=echoed_ack,
         message=(

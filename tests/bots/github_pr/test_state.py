@@ -244,14 +244,16 @@ allow_unsigned = true
     )
 
     store = PRStateStore(state_file)
-    for ev in normalize_github_event("pull_request", _pr_payload(number=10, sha="111aaaa"), delivery_id="x1"):
-        store.record_event(ev)
-    for ev in normalize_github_event(
-        "check_run",
-        _check_run_payload(name="pytest", sha="111aaaa", status="completed", conclusion="success", pr_number=10),
-        delivery_id="x2",
-    ):
-        store.record_event(ev)
+    events_to_seed = [
+        *normalize_github_event("pull_request", _pr_payload(number=10, sha="111aaaa"), delivery_id="x1"),
+        *normalize_github_event(
+            "check_run",
+            _check_run_payload(name="pytest", sha="111aaaa", status="completed", conclusion="success", pr_number=10),
+            delivery_id="x2",
+        ),
+    ]
+    was_dup, _ = store.check_and_commit_delivery_transaction([(ev, True) for ev in events_to_seed])
+    assert was_dup is False
 
     # Human output
     assert main(["status", "-c", str(cfg_path)]) == 0
@@ -380,16 +382,22 @@ async def test_state_store_uses_github_timestamps_and_rolls_back_dedup_on_save_e
     assert bot.state_store.list_summaries(required_checks=required, pr_number=8)[0].overall_status == "passing"
 
     # 4. If SQLite save fails during dedup persistence, memory must NOT mark delivery seen so retry succeeds!
-    orig_mark = bot.state_store.mark_deliveries_seen
+    orig_commit = bot.state_store.check_and_commit_delivery_transaction
 
     def _boom(*_args: object, **_kwargs: object) -> object:
         raise OSError("disk full")
 
-    monkeypatch.setattr(bot.state_store, "mark_deliveries_seen", _boom)
+    monkeypatch.setattr(bot.state_store, "check_and_commit_delivery_transaction", _boom)
+    retry_payload = _pr_payload(number=8, action="synchronize", sha="sha4444")
+    assert isinstance(retry_payload["pull_request"], dict)
+    retry_payload["pull_request"]["updated_at"] = "2026-12-06T10:04:00Z"
     with pytest.raises(OSError, match="disk full"):
-        bot._record_delivery_seen("retry-me")
-    monkeypatch.setattr(bot.state_store, "mark_deliveries_seen", orig_mark)
-    assert bot._has_seen_delivery("retry-me") is False
+        await bot.ingest_webhook("pull_request", retry_payload, delivery_id="retry-me", wait=True)
+    monkeypatch.setattr(bot.state_store, "check_and_commit_delivery_transaction", orig_commit)
+    assert bot._check_seen_in_memory("retry-me") is False
+    assert bot.state_store.has_seen_delivery("retry-me") is False
+    retry_outcome = await bot.ingest_webhook("pull_request", retry_payload, delivery_id="retry-me", wait=True)
+    assert retry_outcome.status == "accepted"
 
     # 5. Read-only store must NOT create .corrupt.<pid> files on corrupt JSON
     corrupt_path = tmp_path / "corrupt.json"
@@ -471,9 +479,10 @@ async def test_audit3_sqlite_state_guards_stub_replacement_source_isolation_and_
     )
     store = PRStateStore(db_path)
     ev = normalize_github_event("pull_request", _pr_payload(number=30, sha="sha3030"), delivery_id="dur-1")[0]
-    store.commit_delivery_transaction(
+    was_dup, _ = store.check_and_commit_delivery_transaction(
         [(ev, True)], delivery_keys=["dur-1"], pending_jobs=[("dur-1", "durable-rule", ev)]
     )
+    assert was_dup is False
 
     bot_restarted = GitHubPRBot(durable_cfg)
     resumed_count = await bot_restarted.resume_pending_jobs(emit_outputs=False)

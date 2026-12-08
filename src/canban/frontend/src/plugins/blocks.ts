@@ -2,9 +2,9 @@ import type { CardRecord, JsonObject, JsonValue } from "../types";
 import type { CardPlugin, CardPluginRegistry } from "./registry";
 
 export const BLOCKS_META_KEY = "_blocks";
-export const BLOCK_KEY_PREFIX = "block_";
+const BLOCK_KEY_PREFIX = "block_";
 
-export interface CardBlockMeta {
+interface CardBlockMeta {
   id: string;
   type: string;
   title?: string;
@@ -26,7 +26,7 @@ export function blockStorageKey(blockId: string): string {
   return `${BLOCK_KEY_PREFIX}${blockId}`;
 }
 
-export function generateBlockId(): string {
+function generateBlockId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   }
@@ -36,7 +36,7 @@ export function generateBlockId(): string {
 /**
  * Parse `_blocks` metadata from a card payload, if present and valid.
  */
-export function getBlocksMeta(payload: JsonObject): CardBlockMeta[] | null {
+function getBlocksMeta(payload: JsonObject): CardBlockMeta[] | null {
   const raw = payload[BLOCKS_META_KEY];
   if (!Array.isArray(raw)) return null;
   const out: CardBlockMeta[] = [];
@@ -98,7 +98,7 @@ function serializeBlocksMeta(meta: CardBlockMeta[]): JsonValue {
  * Lift a legacy single-plugin payload into `_blocks` + `block_<id>` form
  * so additional blocks can be added without losing existing data.
  */
-export function liftLegacyPayloadToBlocks(
+function liftLegacyPayloadToBlocks(
   prev: JsonObject,
   currentCardType: string,
   primaryId = "primary",

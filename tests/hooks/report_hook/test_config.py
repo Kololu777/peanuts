@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hooks.report_hook.config import ConfigError, load_config, parse_config_dict
+from hooks.report_hook.config import ConfigError, dump_config_toml, load_config, parse_config_dict
 
 
 def test_parse_defaults() -> None:
@@ -89,14 +89,13 @@ def test_sibling_artifacts_toml_is_not_implicitly_loaded(tmp_path: Path) -> None
 
     cfg = load_config(cfg_file)
     assert cfg.artifacts.dir is None
-    assert cfg.artifacts.inject_on_session_start is True
 
 
 def test_report_hook_artifacts_override_shared_artifacts_toml(tmp_path: Path) -> None:
     shared_dir = tmp_path / "shared"
     shared_dir.mkdir()
     (shared_dir / "artifacts.toml").write_text(
-        '[artifacts]\ndir = "./from-shared"\ninject_on_session_start = false\n',
+        '[artifacts]\ndir = "./from-shared"\n',
         encoding="utf-8",
     )
     cfg_dir = tmp_path / "hooks"
@@ -113,7 +112,6 @@ dir = "./override-dir"
 
     cfg = load_config(cfg_file)
     assert cfg.artifacts.dir == (cfg_dir / "override-dir").resolve()
-    assert cfg.artifacts.inject_on_session_start is False
 
 
 def test_missing_explicit_artifacts_config_raises(tmp_path: Path) -> None:
@@ -121,3 +119,33 @@ def test_missing_explicit_artifacts_config_raises(tmp_path: Path) -> None:
     cfg_file.write_text('[artifacts]\nconfig = "./nonexistent.toml"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="Shared artifacts config file not found"):
         load_config(cfg_file)
+
+
+def test_dump_config_toml_round_trip(tmp_path: Path) -> None:
+    cfg = parse_config_dict(
+        {
+            "enabled": True,
+            "trigger": {
+                "min_duration_seconds": 480,
+                "min_tool_calls": 12,
+            },
+            "prompt": {
+                "skill_name": "my-report-skill",
+            },
+            "state": {
+                "state_dir": str(tmp_path / "state"),
+            },
+        },
+        base_dir=tmp_path,
+    )
+    rendered = dump_config_toml(cfg)
+    cfg_path = tmp_path / "report-hook.toml"
+    cfg_path.write_text(rendered, encoding="utf-8")
+
+    reloaded = load_config(cfg_path)
+    assert reloaded.trigger.min_duration_seconds == 480.0
+    assert reloaded.trigger.min_tool_calls == 12
+    assert reloaded.prompt.skill_name == "my-report-skill"
+    assert reloaded.state.state_dir == (tmp_path / "state").resolve()
+    assert reloaded.artifacts.dir is None
+    assert dump_config_toml(reloaded) == rendered

@@ -102,7 +102,6 @@ Peanuts の各ツールは、OS 標準の XDG 規約に沿った配置を前提�
 peanuts/
 ├── src/
 │   ├── peanuts1/        # 対話型マルチエージェント・オーケストレーター本体 (FastAPI + Textual TUI + Web)
-│   ├── peanuts2/        # 次期オーケストレーター実験枠 (WIP)
 │   ├── bots/            # 常駐・イベント駆動 Bot 群 (cron, github_pr)
 │   ├── hooks/           # AI CLI ライフサイクル自動割込 Hook 群 (artifacts_hook, report_hook)
 │   └── skills/          # エージェントスキル (SKILL.md) + 補助 CLI 群 (report_skill, dead_code, gh_ci, local_ci, tester, sweeper)

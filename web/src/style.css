@@ -696,9 +696,6 @@ textarea::placeholder {
   color: var(--muted);
   margin-top: 3px;
 }
-.agent-row > svg {
-  color: #66786b;
-}
 .status {
   display: inline-flex;
   flex: none;

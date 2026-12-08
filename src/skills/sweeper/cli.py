@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from types import FrameType
+
+from skills._common.cli_utils import sigterm_guard, split_csv_args
 
 from . import TOOL_VERSION
 from .config import (
@@ -35,16 +35,6 @@ from .renderers import (
     save_cache,
 )
 from .runner import filter_report, report_exit_code, run_doctor, run_sweeper
-
-
-def _split_csv_args(values: Sequence[str]) -> list[str]:
-    result: list[str] = []
-    for item in values:
-        for part in item.split(","):
-            cleaned = part.strip()
-            if cleaned:
-                result.append(cleaned)
-    return result
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -207,7 +197,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         trust_repo_config=args.trust_repo_config,
     )
 
-    langs = _split_csv_args(args.lang)
+    langs = split_csv_args(args.lang)
     if args.py:
         langs.append("py")
     if args.ts:
@@ -215,7 +205,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.rs:
         langs.append("rs")
 
-    check_ids = _split_csv_args(args.check)
+    check_ids = split_csv_args(args.check)
     scopes = normalize_scopes(args.scope, root=root, cwd=cwd, must_exist=True)
     fail_on_override: FailOn | None = args.fail_on
 
@@ -270,7 +260,7 @@ def _cmd_format(args: argparse.Namespace) -> int:
         report = load_cache(root=root, allow_latest_fallback=args.latest)
 
     report_root = Path(report.root)
-    check_ids = _split_csv_args(args.check)
+    check_ids = split_csv_args(args.check)
     scopes = normalize_scopes(args.scope, root=report_root, cwd=cwd, must_exist=False) if args.scope else ()
     min_severity: Severity | None = args.severity
 
@@ -324,10 +314,6 @@ def _cmd_untrust(args: argparse.Namespace) -> int:
     return 0
 
 
-def _sigterm_to_keyboard_interrupt(_signum: int, _frame: FrameType | None) -> None:
-    raise KeyboardInterrupt("terminated by SIGTERM")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     try:
@@ -335,42 +321,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 
-    prev_sigterm = None
-    installed_sigterm = False
-    try:
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGTERM, _sigterm_to_keyboard_interrupt)
-        installed_sigterm = True
-    except (ValueError, OSError):
-        # Not on main thread or platform without SIGTERM
-        pass
-
-    try:
-        if args.command == "run":
-            return _cmd_run(args)
-        if args.command == "format":
-            return _cmd_format(args)
-        if args.command == "list":
-            return _cmd_list(args)
-        if args.command == "doctor":
-            return _cmd_doctor(args)
-        if args.command == "trust":
-            return _cmd_trust(args)
-        if args.command == "untrust":
-            return _cmd_untrust(args)
-        raise ConfigError(f"Unknown command: {args.command!r}")
-    except SweeperError as exc:
-        print(f"peanuts-sweeper: error: {exc}", file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("peanuts-sweeper: interrupted", file=sys.stderr)
-        return 130
-    except Exception as exc:
-        print(f"peanuts-sweeper: internal error: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        if installed_sigterm and prev_sigterm is not None:
-            try:
-                signal.signal(signal.SIGTERM, prev_sigterm)
-            except (ValueError, OSError):
-                pass
+    with sigterm_guard():
+        try:
+            if args.command == "run":
+                return _cmd_run(args)
+            if args.command == "format":
+                return _cmd_format(args)
+            if args.command == "list":
+                return _cmd_list(args)
+            if args.command == "doctor":
+                return _cmd_doctor(args)
+            if args.command == "trust":
+                return _cmd_trust(args)
+            if args.command == "untrust":
+                return _cmd_untrust(args)
+            raise ConfigError(f"Unknown command: {args.command!r}")
+        except SweeperError as exc:
+            print(f"peanuts-sweeper: error: {exc}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            print("peanuts-sweeper: interrupted", file=sys.stderr)
+            return 130
+        except Exception as exc:
+            print(f"peanuts-sweeper: internal error: {exc}", file=sys.stderr)
+            return 2

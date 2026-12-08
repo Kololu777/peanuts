@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from skills._common.cli_utils import opt_int, req_bool, req_int, str_tuple
+
 from . import BASELINE_SCHEMA_VERSION, SCHEMA_VERSION
 
 SuiteKind = Literal["test", "coverage", "both"]
@@ -899,15 +901,11 @@ def _opt_str(value: Any, field_name: str) -> str | None:
 
 
 def _req_int(value: Any, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise FormatError(f"Field {field_name!r} must be an integer")
-    return value
+    return req_int(value, field_name, error_cls=FormatError)
 
 
 def _opt_int(value: Any, field_name: str) -> int | None:
-    if value is None:
-        return None
-    return _req_int(value, field_name)
+    return opt_int(value, field_name, error_cls=FormatError)
 
 
 def _req_float(value: Any, field_name: str) -> float:
@@ -923,20 +921,11 @@ def _opt_float(value: Any, field_name: str) -> float | None:
 
 
 def _req_bool(value: Any, field_name: str) -> bool:
-    if not isinstance(value, bool):
-        raise FormatError(f"Field {field_name!r} must be a boolean")
-    return value
+    return req_bool(value, field_name, error_cls=FormatError)
 
 
 def _str_tuple(value: Any, field_name: str) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        raise FormatError(f"Field {field_name!r} must be a list of strings")
-    result: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise FormatError(f"Field {field_name!r} must be a list of strings")
-        result.append(item)
-    return tuple(result)
+    return str_tuple(value, field_name, error_cls=FormatError)
 
 
 def _int_tuple(value: Any, field_name: str) -> tuple[int, ...]:

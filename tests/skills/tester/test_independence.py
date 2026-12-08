@@ -39,6 +39,8 @@ def test_tester_skill_has_zero_external_or_cross_package_dependencies() -> None:
                 continue
             if module_name == "skills.tester" or module_name.startswith("skills.tester."):
                 continue
+            if module_name == "skills._common" or module_name.startswith("skills._common."):
+                continue
             forbidden.append((str(py_file.relative_to(SKILLS_ROOT)), module_name))
 
     assert forbidden == [], f"Unexpected dependencies in tester skill: {forbidden}"

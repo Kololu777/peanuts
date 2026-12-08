@@ -107,11 +107,10 @@ def build_hook_command(
     *,
     config_path: Path,
     provider: ProviderName,
-    subcommand: Literal["run", "session-start"] = "run",
 ) -> str:
     """Build the exact portable shell command string to place inside each CLI's hook config."""
     shell_cfg = format_portable_shell_path(config_path)
-    return f"{base_command} {subcommand} -c {shell_cfg} --provider {provider}"
+    return f"{base_command} run -c {shell_cfg} --provider {provider}"
 
 
 def _provider_config_path(provider: ProviderName, scope: ScopeKind) -> str:
@@ -122,47 +121,11 @@ def _provider_config_path(provider: ProviderName, scope: ScopeKind) -> str:
     return "~/.codex/hooks.json" if scope == "global" else ".codex/hooks.json"
 
 
-def _provider_snippet(
-    provider: ProviderName,
-    stop_command: str,
-    *,
-    session_start_command: str | None = None,
-) -> str:
+def _provider_snippet(provider: ProviderName, stop_command: str) -> str:
     if provider == "agy":
-        hook_body: dict[str, object] = {}
-        if session_start_command:
-            hook_body["SessionStart"] = [
-                {
-                    "type": "command",
-                    "command": session_start_command,
-                    "timeout": 15,
-                }
-            ]
-        hook_body["Stop"] = [
-            {
-                "type": "command",
-                "command": stop_command,
-                "timeout": 30,
-            }
-        ]
-        snippet: dict[str, object] = {"report-hook": hook_body}
-    else:
-        hooks_map: dict[str, object] = {}
-        if session_start_command:
-            hooks_map["SessionStart"] = [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": session_start_command,
-                            "timeout": 15,
-                        }
-                    ]
-                }
-            ]
-        hooks_map["Stop"] = [
-            {
-                "hooks": [
+        snippet: dict[str, object] = {
+            "report-hook": {
+                "Stop": [
                     {
                         "type": "command",
                         "command": stop_command,
@@ -170,8 +133,23 @@ def _provider_snippet(
                     }
                 ]
             }
-        ]
-        snippet = {"hooks": hooks_map}
+        }
+    else:
+        snippet = {
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": stop_command,
+                                "timeout": 30,
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
     return json.dumps(snippet, ensure_ascii=False, indent=2)
 
 
@@ -207,12 +185,7 @@ def _format_threshold_table(cfg: ReportHookConfig) -> str:
         ("誘導先スキル (`prompt.skill_name`)", f"`{cfg.prompt.skill_name}`"),
         (
             "HTML 成果物保存先 (`artifacts.dir`)",
-            (
-                f"`{contract_home_path(cfg.artifacts.dir)}`（SessionStart 注入: "
-                f"{'有効' if cfg.artifacts.inject_on_session_start else '無効'}）"
-            )
-            if cfg.artifacts.dir is not None
-            else "未設定",
+            f"`{contract_home_path(cfg.artifacts.dir)}`" if cfg.artifacts.dir is not None else "未設定",
         ),
         ("状態・テスト出力先 (`state.state_dir`)", f"`{contract_home_path(cfg.state.state_dir)}`"),
     ]
@@ -281,16 +254,10 @@ def generate_setup_guide(
         "codex": "OpenAI Codex CLI (`codex`)",
     }
 
-    include_session_start = cfg.artifacts.dir is not None and cfg.artifacts.inject_on_session_start
     for idx, prov in enumerate(providers, start=1):
         target_path = _provider_config_path(prov, scope)
-        hook_cmd = build_hook_command(runner, config_path=config_path, provider=prov, subcommand="run")
-        ss_cmd = (
-            build_hook_command(runner, config_path=config_path, provider=prov, subcommand="session-start")
-            if include_session_start
-            else None
-        )
-        snippet = _provider_snippet(prov, hook_cmd, session_start_command=ss_cmd)
+        hook_cmd = build_hook_command(runner, config_path=config_path, provider=prov)
+        snippet = _provider_snippet(prov, hook_cmd)
 
         sections.extend(
             [

@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-import os
-import re
-import signal
 import stat
-import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
+
+from skills._common.byot_runner import (
+    build_subprocess_env,
+    compile_glob_regex,
+    execute_process,
+    iter_glob_files,
+    matches_scope,
+    matches_when_exists,
+    probe_version,
+    report_exit_code_for_status,
+)
+from skills._common.text_sanitize import tail_detail
 
 from . import SCHEMA_VERSION, TOOL_VERSION
 from .config import resolve_binary, resolve_check_cwd
@@ -36,131 +43,13 @@ from .models import (
     meets_severity,
 )
 
-_GLOB_CHARS = frozenset({"*", "?", "["})
-_MAX_DETAIL_CHARS = 500
 _MAX_OUTPUT_BYTES = 32 * 1024 * 1024
-
-_ALWAYS_IGNORE_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "node_modules",
-        ".next",
-        ".nuxt",
-        ".turbo",
-        ".tox",
-    }
-)
-_ROOT_ONLY_IGNORE_DIRS: frozenset[str] = frozenset({"dist", "build", "target", "coverage"})
-
-_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-)
-
-
-@lru_cache(maxsize=256)
-def _compile_glob_regex(pattern: str) -> re.Pattern[str]:
-    """Compile a POSIX path glob into an anchored regex where `*` does not cross `/`."""
-    pat = pattern.replace("\\", "/")
-    out: list[str] = ["^"]
-    i = 0
-    n = len(pat)
-    while i < n:
-        ch = pat[i]
-        if ch == "*":
-            if i + 1 < n and pat[i + 1] == "*":
-                if i + 2 < n and pat[i + 2] == "/":
-                    out.append("(?:.+/)?")
-                    i += 3
-                else:
-                    out.append(".*")
-                    i += 2
-            else:
-                out.append("[^/]*")
-                i += 1
-        elif ch == "?":
-            out.append("[^/]")
-            i += 1
-        elif ch == "[":
-            j = i + 1
-            if j < n and pat[j] in ("!", "^"):
-                j += 1
-            if j < n and pat[j] == "]":
-                j += 1
-            while j < n and pat[j] != "]":
-                j += 1
-            if j >= n:
-                out.append(re.escape(ch))
-                i += 1
-            else:
-                body = pat[i + 1 : j]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                if body.startswith("^"):
-                    # Negated character class must not match path separator '/'.
-                    out.append(f"[{body}/]")
-                else:
-                    out.append(f"[{body}]")
-                i = j + 1
-        else:
-            out.append(re.escape(ch))
-            i += 1
-    out.append("$")
-    return re.compile("".join(out))
+_iter_glob_files = iter_glob_files
+_tail_detail = tail_detail
 
 
 def _matches_rel_pattern(rel_posix: str, pattern: str) -> bool:
-    return _compile_glob_regex(pattern).match(rel_posix) is not None
-
-
-def _is_safe_regular_file(path: Path, root_resolved: Path) -> bool:
-    """Return True iff `path` is a regular file (or symlink to a regular file inside `root_resolved`)."""
-    try:
-        lst = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(lst.st_mode):
-        try:
-            resolved = path.resolve()
-            if not resolved.is_relative_to(root_resolved):
-                return False
-            st = resolved.stat()
-        except OSError:
-            return False
-        return stat.S_ISREG(st.st_mode)
-    return stat.S_ISREG(lst.st_mode)
-
-
-def _iter_glob_files(check_cwd: Path, pattern: str, *, root: Path | None = None) -> list[str]:
-    """Return sorted relative POSIX paths matching `pattern`, skipping unsafe symlinks/special files."""
-    if not check_cwd.is_dir():
-        return []
-    root_resolved = (root if root is not None else check_cwd).resolve()
-    matched: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(check_cwd, followlinks=False):
-        rel_dir = Path(dirpath).relative_to(check_cwd)
-        is_root_dir = rel_dir == Path(".")
-        dirnames[:] = sorted(
-            d for d in dirnames if d not in _ALWAYS_IGNORE_DIRS and (not is_root_dir or d not in _ROOT_ONLY_IGNORE_DIRS)
-        )
-        for fname in sorted(filenames):
-            rel_posix = fname if is_root_dir else f"{rel_dir.as_posix()}/{fname}"
-            if _matches_rel_pattern(rel_posix, pattern):
-                if _is_safe_regular_file(Path(dirpath) / fname, root_resolved):
-                    matched.append(rel_posix)
-    return matched
+    return compile_glob_regex(pattern).match(rel_posix) is not None
 
 
 def _expand_cmd_tokens(
@@ -182,7 +71,7 @@ def _expand_cmd_tokens(
         elif tok.startswith("{glob:") and tok.endswith("}") and len(tok) > 7:
             had_glob = True
             pattern = tok[6:-1]
-            files = _iter_glob_files(check_cwd, pattern, root=root)
+            files = iter_glob_files(check_cwd, pattern, root=root)
             glob_count += len(files)
             # Prefix with './' so filenames starting with '-' are never parsed as flags.
             expanded.extend(f"./{rel}" for rel in files)
@@ -191,119 +80,8 @@ def _expand_cmd_tokens(
     return tuple(expanded), had_glob, glob_count
 
 
-def matches_when_exists(patterns: Sequence[str], check_cwd: Path, *, root: Path | None = None) -> bool:
-    """Evaluate any-of `when_exists` patterns relative to `check_cwd` (pruning ignored dirs)."""
-    if not patterns:
-        return True
-    if not check_cwd.is_dir():
-        return False
-    root_resolved = (root if root is not None else check_cwd).resolve()
-    for pat in patterns:
-        if any(ch in pat for ch in _GLOB_CHARS):
-            if _iter_glob_files(check_cwd, pat, root=root_resolved):
-                return True
-        else:
-            candidate = check_cwd / pat
-            if candidate.exists():
-                try:
-                    if candidate.resolve().is_relative_to(root_resolved):
-                        return True
-                except OSError:
-                    continue
-    return False
-
-
-def _strip_dot_slash(path_str: str) -> str:
-    s = path_str.replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.rstrip("/")
-
-
-def matches_scope(finding_path: str, scopes: Sequence[str]) -> bool:
-    """Return True if `finding_path` matches at least one normalized root-relative scope prefix."""
-    if not scopes:
-        return True
-    norm = _strip_dot_slash(finding_path)
-    for scope in scopes:
-        clean = _strip_dot_slash(scope)
-        if not clean or clean == ".":
-            return True
-        if norm == clean or norm.startswith(clean + "/"):
-            return True
-    return False
-
-
-def _redact_secrets(text: str) -> str:
-    redacted = text
-    for pattern, repl in _SECRET_PATTERNS:
-        redacted = pattern.sub(repl, redacted)
-    return redacted
-
-
-def _tail_detail(stderr: str, stdout: str, fallback: str) -> str:
-    text = stderr.strip() or stdout.strip()
-    if not text:
-        return fallback
-    text = _redact_secrets(text)
-    if len(text) > _MAX_DETAIL_CHARS:
-        return f"{fallback}: ...{text[-_MAX_DETAIL_CHARS:]}"
-    return f"{fallback}: {text}"
-
-
 def _build_env(spec: CheckSpec) -> dict[str, str]:
-    env = dict(os.environ)
-    env.pop("FORCE_COLOR", None)
-    env.pop("CLICOLOR_FORCE", None)
-    env.update(spec.env)
-    env["NO_COLOR"] = "1"
-    return env
-
-
-def _terminate_process_group(proc: subprocess.Popen[str]) -> tuple[str, str]:
-    """Terminate the entire process group (POSIX) cleanly on timeout/interrupt and reap output."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except OSError:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-
-    out = ""
-    err = ""
-    timed_out_grace = False
-    try:
-        out, err = proc.communicate(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        timed_out_grace = True
-
-    # Always SIGKILL the process group so detached grandchildren cannot survive even if leader exited.
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-
-    if timed_out_grace:
-        try:
-            out, err = proc.communicate(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                pass
-            out, err = "", ""
-
-    return out or "", err or ""
+    return build_subprocess_env(spec.env)
 
 
 def _read_output_file_bounded(out_path: Path) -> str:
@@ -427,23 +205,16 @@ def run_single_check(
                 [],
             )
 
-        try:
-            proc = subprocess.Popen(
-                list(resolved_cmd),
-                cwd=str(check_cwd),
-                env=env,
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                start_new_session=True,
-            )
-        except OSError as exc:
+        exit_code, stdout, stderr, timed_out, launch_err = execute_process(
+            resolved_cmd,
+            cwd=check_cwd,
+            env=env,
+            timeout_s=spec.timeout_s,
+        )
+        elapsed = int((time.monotonic() - start) * 1000)
+
+        if launch_err is not None:
             # Binary was discovered by resolve_binary (binPresent=TRUE), so launch failure is a fatal error.
-            elapsed = int((time.monotonic() - start) * 1000)
             return (
                 CheckRun(
                     id=spec.id,
@@ -457,16 +228,12 @@ def run_single_check(
                     executable=str(bin_path),
                     binary_source=bin_source,
                     command=resolved_cmd,
-                    error_message=f"failed to launch binary: {exc}",
+                    error_message=f"failed to launch binary: {launch_err}",
                 ),
                 [],
             )
 
-        try:
-            stdout, stderr = proc.communicate(timeout=spec.timeout_s)
-        except subprocess.TimeoutExpired:
-            _terminate_process_group(proc)
-            elapsed = int((time.monotonic() - start) * 1000)
+        if timed_out or exit_code is None:
             return (
                 CheckRun(
                     id=spec.id,
@@ -485,12 +252,6 @@ def run_single_check(
                 ),
                 [],
             )
-        except BaseException:
-            _terminate_process_group(proc)
-            raise
-
-        exit_code = proc.returncode
-        elapsed = int((time.monotonic() - start) * 1000)
 
         if exit_code in spec.no_input_exit_codes and not stdout.strip():
             return (
@@ -678,11 +439,7 @@ def decide_overall_status(
 
 def report_exit_code(report: UnifiedReport) -> int:
     """Map report status to exit code matching `ExitCodeConsistentWithStatus` in TLA+."""
-    if report.status == "error":
-        return 2
-    if report.status == "failed":
-        return 1
-    return 0
+    return report_exit_code_for_status(report.status)
 
 
 def build_summary(
@@ -826,33 +583,6 @@ def filter_report(
     return replace(report, summary=summary, findings=sorted_filtered)
 
 
-def _probe_version(bin_path: Path) -> str | None:
-    """Best-effort version probe for `swep doctor` executed in an isolated empty dir (never raises)."""
-    with tempfile.TemporaryDirectory(prefix="peanuts-sweeper-probe-") as empty_dir:
-        for flag in ("--version", "-V"):
-            try:
-                proc = subprocess.run(
-                    [str(bin_path), flag],
-                    cwd=empty_dir,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=5,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                continue
-            except OSError:
-                return None
-            if proc.returncode == 0:
-                text = (proc.stdout or proc.stderr or "").strip()
-                if text:
-                    return text.splitlines()[0].strip()[:120]
-    return None
-
-
 def run_doctor(
     config: SweeperConfig,
     *,
@@ -892,7 +622,11 @@ def run_doctor(
             status = "ready"
 
         # Only invoke `--version` for active checks whose binary is ready (never execute inactive binaries).
-        version = _probe_version(bin_path) if (status == "ready" and bin_path is not None) else None
+        version = (
+            probe_version(bin_path, env=env, temp_prefix="peanuts-sweeper-probe-")
+            if (status == "ready" and bin_path is not None)
+            else None
+        )
 
         entries.append(
             DoctorEntry(

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from skills._common.cli_utils import opt_int, req_bool, req_int, str_tuple
+
 from . import SCHEMA_VERSION
 
 Severity = Literal["error", "warning", "info"]
@@ -46,8 +48,6 @@ RUN_STATUS_VALUES: frozenset[str] = frozenset({"passed", "failed", "skipped", "e
 
 # Lower rank = higher severity (used for sorting so errors appear first when truncating).
 SEVERITY_RANK: dict[Severity, int] = {"error": 0, "warning": 1, "info": 2}
-# Numeric level matching spec/PeanutsSweeper.tla (0=none, 1=info, 2=warning, 3=error).
-SEVERITY_LEVEL: dict[Severity, int] = {"info": 1, "warning": 2, "error": 3}
 
 
 class SweeperError(Exception):
@@ -71,18 +71,6 @@ def meets_severity(severity: Severity, threshold: FailOn | Severity) -> bool:
     if threshold == "never":
         return False
     return SEVERITY_RANK[severity] <= SEVERITY_RANK[threshold]
-
-
-def severity_level(severity: Severity) -> int:
-    """Return TLA+ numeric severity level (1=info, 2=warning, 3=error)."""
-    return SEVERITY_LEVEL[severity]
-
-
-def fail_on_threshold(fail_on: FailOn) -> int:
-    """Return TLA+ numeric threshold (1=info, 2=warning, 3=error, 99=never)."""
-    if fail_on == "never":
-        return 99
-    return SEVERITY_LEVEL[fail_on]
 
 
 # ---------------------------------------------------------------------------
@@ -521,29 +509,16 @@ class DoctorEntry:
 
 
 def _req_int(value: Any, field_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise FormatError(f"Field {field_name!r} must be an integer")
-    return value
+    return req_int(value, field_name, error_cls=FormatError)
 
 
 def _opt_int(value: Any, field_name: str) -> int | None:
-    if value is None:
-        return None
-    return _req_int(value, field_name)
+    return opt_int(value, field_name, error_cls=FormatError)
 
 
 def _req_bool(value: Any, field_name: str) -> bool:
-    if not isinstance(value, bool):
-        raise FormatError(f"Field {field_name!r} must be a boolean")
-    return value
+    return req_bool(value, field_name, error_cls=FormatError)
 
 
 def _str_tuple(value: Any, field_name: str) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        raise FormatError(f"Field {field_name!r} must be a list of strings")
-    result: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise FormatError(f"Field {field_name!r} must be a list of strings")
-        result.append(item)
-    return tuple(result)
+    return str_tuple(value, field_name, error_cls=FormatError)

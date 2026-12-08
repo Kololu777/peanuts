@@ -9,7 +9,7 @@ from pathlib import Path
 from hooks.report_hook.config import ArtifactsConfig, PromptConfig, ReportHookConfig, StateConfig, TriggerConfig
 from hooks.report_hook.evaluator import evaluate_trigger
 from hooks.report_hook.metrics import TurnMetrics
-from hooks.report_hook.printer_test import run_hook_pipeline, run_offline_printer_tests, run_session_start_pipeline
+from hooks.report_hook.printer_test import run_hook_pipeline, run_offline_printer_tests
 from hooks.report_hook.state import arm_printer_test, read_decision_log, read_test_receipt
 
 
@@ -190,15 +190,15 @@ def test_offline_printer_tests_pass_for_all_three_providers(tmp_path: Path) -> N
             mode="any", min_duration_seconds=300.0, min_tool_calls=10, min_changed_files=3, min_changed_lines=50
         ),
         prompt=PromptConfig(skill_name="report-skill"),
-        artifacts=ArtifactsConfig(dir=tmp_path / "artifacts", inject_on_session_start=True),
+        artifacts=ArtifactsConfig(dir=tmp_path / "artifacts"),
         state=StateConfig(state_dir=tmp_path / "unused-state"),
     )
     items = run_offline_printer_tests(cfg)
-    assert len(items) == 18  # 3 providers x 6 scenarios (incl. subagent_guard & session_start)
+    assert len(items) == 15  # 3 providers x 5 scenarios (incl. subagent_guard)
     assert all(item.passed for item in items), [i for i in items if not i.passed]
 
 
-def test_session_start_and_stop_inject_artifacts_dir(tmp_path: Path) -> None:
+def test_stop_injects_artifact_path_under_artifacts_dir(tmp_path: Path) -> None:
     art_dir = tmp_path / "my-artifacts"
     cfg = ReportHookConfig(
         enabled=True,
@@ -206,26 +206,9 @@ def test_session_start_and_stop_inject_artifacts_dir(tmp_path: Path) -> None:
             mode="any", min_duration_seconds=60.0, min_tool_calls=0, min_changed_files=0, min_changed_lines=0
         ),
         prompt=PromptConfig(skill_name="report-skill"),
-        artifacts=ArtifactsConfig(dir=art_dir, inject_on_session_start=True),
+        artifacts=ArtifactsConfig(dir=art_dir),
         state=StateConfig(state_dir=tmp_path / "state"),
     )
-
-    # AGY SessionStart returns injectSteps.systemMessage
-    agy_ss = run_session_start_pipeline(cfg, {"conversationId": "c1"}, provider="agy")
-    steps = agy_ss["injectSteps"]
-    assert isinstance(steps, list) and len(steps) == 1
-    sys_msg = steps[0]["systemMessage"]["systemMessage"]
-    assert str(art_dir) in sys_msg
-    assert "React" in sys_msg
-    assert art_dir.is_dir()
-
-    # Claude & Codex SessionStart return hookSpecificOutput.additionalContext
-    for prov in ("claude", "codex"):
-        out = run_session_start_pipeline(cfg, {"session_id": "s1"}, provider=prov)
-        hso = out["hookSpecificOutput"]
-        assert isinstance(hso, dict)
-        assert hso["hookEventName"] == "SessionStart"
-        assert str(art_dir) in str(hso["additionalContext"])
 
     # Stop firing deterministically appends exact artifact_path under artifacts.dir
     now = datetime(2026, 12, 5, 17, 20, 0, tzinfo=UTC)
@@ -258,6 +241,7 @@ def test_session_start_and_stop_inject_artifacts_dir(tmp_path: Path) -> None:
     reason = str(stop_out["reason"])
     assert str(art_dir) in reason
     assert "-report.html" in reason
+    assert art_dir.is_dir()
 
 
 def test_turn_diff_scope_does_not_fire_on_preexisting_uncommitted_repo_diff(tmp_path: Path) -> None:

@@ -7,16 +7,27 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from hooks.report_hook.metrics import (
-    collect_git_metrics,
+    analyze_transcript,
     collect_git_snapshot,
+    collect_turn_metrics,
     compute_git_delta,
-    detect_subagent_in_transcript,
-    extract_turn_fingerprint,
     matches_exclude_patterns,
-    parse_transcript_metrics,
-    parse_transcript_turn_edits,
 )
+
+
+def _snapshot_totals(snapshot: dict[str, dict[str, object]]) -> tuple[int, int]:
+    total_lines = 0
+    for item in snapshot.values():
+        added = item.get("added")
+        deleted = item.get("deleted")
+        if isinstance(added, int):
+            total_lines += added
+        if isinstance(deleted, int):
+            total_lines += deleted
+    return len(snapshot), total_lines
 
 
 def _write_jsonl(path: Path, entries: list[dict[str, object]]) -> None:
@@ -48,11 +59,11 @@ def test_agy_transcript_slices_latest_user_turn(tmp_path: Path) -> None:
         ],
     )
 
-    duration, tool_calls, assistant_turns, found = parse_transcript_metrics(transcript, now=now)
-    assert found is True
-    assert duration == 420.0
-    assert tool_calls == 3
-    assert assistant_turns == 3
+    analysis = analyze_transcript(transcript, now=now, include_edits=False)
+    assert analysis.transcript_found is True
+    assert analysis.duration_seconds == 420.0
+    assert analysis.tool_calls == 3
+    assert analysis.assistant_turns == 3
 
 
 def test_claude_transcript_ignores_tool_result_user_entries(tmp_path: Path) -> None:
@@ -90,11 +101,11 @@ def test_claude_transcript_ignores_tool_result_user_entries(tmp_path: Path) -> N
         ],
     )
 
-    duration, tool_calls, assistant_turns, found = parse_transcript_metrics(transcript, now=now)
-    assert found is True
-    assert duration == 600.0
-    assert tool_calls == 2
-    assert assistant_turns == 2
+    analysis = analyze_transcript(transcript, now=now, include_edits=False)
+    assert analysis.transcript_found is True
+    assert analysis.duration_seconds == 600.0
+    assert analysis.tool_calls == 2
+    assert analysis.assistant_turns == 2
 
 
 def test_codex_transcript_counts_function_calls_and_messages(tmp_path: Path) -> None:
@@ -121,11 +132,11 @@ def test_codex_transcript_counts_function_calls_and_messages(tmp_path: Path) -> 
         ],
     )
 
-    duration, tool_calls, assistant_turns, found = parse_transcript_metrics(transcript, now=now)
-    assert found is True
-    assert duration == 180.0
-    assert tool_calls == 2
-    assert assistant_turns == 1
+    analysis = analyze_transcript(transcript, now=now, include_edits=False)
+    assert analysis.transcript_found is True
+    assert analysis.duration_seconds == 180.0
+    assert analysis.tool_calls == 2
+    assert analysis.assistant_turns == 1
 
 
 def test_git_metrics_counts_tracked_and_untracked_with_exclusions(tmp_path: Path) -> None:
@@ -144,12 +155,13 @@ def test_git_metrics_counts_tracked_and_untracked_with_exclusions(tmp_path: Path
     # Add lockfile that should be excluded
     (tmp_path / "uv.lock").write_text("ignored\n" * 100, encoding="utf-8")
 
-    files, lines, git_ok = collect_git_metrics(
+    snapshot, git_ok = collect_git_snapshot(
         tmp_path,
         exclude_paths=("*.lock",),
         include_untracked=True,
     )
     assert git_ok is True
+    files, lines = _snapshot_totals(snapshot)
     assert files == 2
     assert lines == 7
 
@@ -196,14 +208,16 @@ def test_git_metrics_respect_gitignore_for_tracked_and_untracked(tmp_path: Path)
     (tmp_path / "build" / "out.txt").write_text("1\n2\n3\n4\n5\n", encoding="utf-8")
 
     # With respect_gitignore=True: only app.py is counted
-    files_ig, lines_ig, ok = collect_git_metrics(tmp_path, respect_gitignore=True, include_untracked=True)
+    snap_ig, ok = collect_git_snapshot(tmp_path, respect_gitignore=True, include_untracked=True)
     assert ok is True
+    files_ig, lines_ig = _snapshot_totals(snap_ig)
     assert files_ig == 1
     assert lines_ig == 2
 
     # With respect_gitignore=False: tracked.log and build/out.txt are also counted
-    files_all, lines_all, ok2 = collect_git_metrics(tmp_path, respect_gitignore=False, include_untracked=True)
+    snap_all, ok2 = collect_git_snapshot(tmp_path, respect_gitignore=False, include_untracked=True)
     assert ok2 is True
+    files_all, lines_all = _snapshot_totals(snap_all)
     assert files_all == 3
     assert lines_all == 10
 
@@ -245,10 +259,10 @@ def test_parse_transcript_turn_edits_across_agy_claude_codex(tmp_path: Path) -> 
             },
         ],
     )
-    f_agy, l_agy, sh_agy = parse_transcript_turn_edits(agy_path, cwd=tmp_path, exclude_paths=("*.lock",))
-    assert f_agy == 1
-    assert l_agy == 3  # 1 deleted ('y = 2') + 2 inserted ('y = 20', 'z = 30')
-    assert sh_agy is False
+    agy_res = analyze_transcript(agy_path, cwd=tmp_path, exclude_paths=("*.lock",), include_edits=True)
+    assert agy_res.edited_files == 1
+    assert agy_res.edited_lines == 3  # 1 deleted ('y = 2') + 2 inserted ('y = 20', 'z = 30')
+    assert agy_res.used_shell_tool is False
 
     # 2. Claude Code Write + Edit
     claude_path = tmp_path / "claude_edits.jsonl"
@@ -277,10 +291,10 @@ def test_parse_transcript_turn_edits_across_agy_claude_codex(tmp_path: Path) -> 
             },
         ],
     )
-    f_cl, l_cl, sh_cl = parse_transcript_turn_edits(claude_path)
-    assert f_cl == 2
-    assert l_cl == 7
-    assert sh_cl is False
+    cl_res = analyze_transcript(claude_path, include_edits=True)
+    assert cl_res.edited_files == 2
+    assert cl_res.edited_lines == 7
+    assert cl_res.used_shell_tool is False
 
     # 3. Codex CLI apply_patch
     codex_path = tmp_path / "codex_edits.jsonl"
@@ -299,10 +313,10 @@ def test_parse_transcript_turn_edits_across_agy_claude_codex(tmp_path: Path) -> 
             },
         ],
     )
-    f_cx, l_cx, sh_cx = parse_transcript_turn_edits(codex_path)
-    assert f_cx == 2
-    assert l_cx == 4
-    assert sh_cx is False
+    cx_res = analyze_transcript(codex_path, include_edits=True)
+    assert cx_res.edited_files == 2
+    assert cx_res.edited_lines == 4
+    assert cx_res.used_shell_tool is False
 
 
 def test_git_delta_only_counts_new_changes_not_old_uncommitted_files(tmp_path: Path) -> None:
@@ -360,8 +374,9 @@ def test_detect_subagent_in_transcript_and_stable_fingerprint(tmp_path: Path) ->
             },
         ],
     )
-    assert detect_subagent_in_transcript(sub_agy) is True
-    fp1 = extract_turn_fingerprint(sub_agy)
+    sub_agy_res = analyze_transcript(sub_agy, include_edits=False)
+    assert sub_agy_res.is_subagent is True
+    fp1 = sub_agy_res.turn_fingerprint
     assert fp1 == "m1:2026-12-06T09:57:55+00:00"
 
     # Appending Stop hook block notice MUST NOT alter the turn fingerprint
@@ -378,7 +393,7 @@ def test_detect_subagent_in_transcript_and_stable_fingerprint(tmp_path: Path) ->
             )
             + "\n"
         )
-    assert extract_turn_fingerprint(sub_agy) == fp1
+    assert analyze_transcript(sub_agy, include_edits=False).turn_fingerprint == fp1
 
     # 2. AGY parent session: has USER_INPUT AND receives a [Message] reply from a child -> NOT a subagent
     parent_agy = tmp_path / "agy_parent.jsonl"
@@ -395,7 +410,7 @@ def test_detect_subagent_in_transcript_and_stable_fingerprint(tmp_path: Path) ->
             },
         ],
     )
-    assert detect_subagent_in_transcript(parent_agy) is False
+    assert analyze_transcript(parent_agy, include_edits=False).is_subagent is False
 
     # 3. Claude Code sidechain subagent transcript
     sub_claude = tmp_path / "claude_subagent.jsonl"
@@ -410,7 +425,7 @@ def test_detect_subagent_in_transcript_and_stable_fingerprint(tmp_path: Path) ->
             },
         ],
     )
-    assert detect_subagent_in_transcript(sub_claude) is True
+    assert analyze_transcript(sub_claude, include_edits=False).is_subagent is True
 
     # 4. System-only transcript without USER_INPUT or [Message] still produces a stable s0 fingerprint
     sys_only = tmp_path / "sys_only.jsonl"
@@ -418,5 +433,50 @@ def test_detect_subagent_in_transcript_and_stable_fingerprint(tmp_path: Path) ->
         sys_only,
         [{"type": "PLANNER_RESPONSE", "created_at": "2026-12-06T09:57:55Z", "tool_calls": [{"name": "a"}]}],
     )
-    assert detect_subagent_in_transcript(sys_only) is False
-    assert extract_turn_fingerprint(sys_only) == "s0:2026-12-06T09:57:55+00:00"
+    sys_res = analyze_transcript(sys_only, include_edits=False)
+    assert sys_res.is_subagent is False
+    assert sys_res.turn_fingerprint == "s0:2026-12-06T09:57:55+00:00"
+
+
+def test_collect_turn_metrics_skips_git_on_read_only_turn_with_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hooks.report_hook.metrics as metrics_mod
+
+    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    transcript = tmp_path / "read_only.jsonl"
+    _write_jsonl(
+        transcript,
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-07T11:59:30Z"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-07T11:59:55Z",
+                "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps("README.md")}}],
+            },
+        ],
+    )
+
+    def _boom(*args: object, **kwargs: object) -> tuple[dict[str, dict[str, object]], bool]:
+        raise AssertionError("collect_git_snapshot should be skipped on non-shell zero-edit turns with baseline")
+
+    monkeypatch.setattr(metrics_mod, "collect_git_snapshot", _boom)
+
+    prev_baseline: dict[str, dict[str, object]] = {"dirty.py": {"added": 10, "deleted": 0, "sha1": "abc"}}
+    analysis = analyze_transcript(transcript, cwd=tmp_path, now=now)
+    turn_metrics, snap = collect_turn_metrics(
+        transcript_path=transcript,
+        cwd=tmp_path,
+        diff_scope="turn",
+        previous_git_snapshot=prev_baseline,
+        now=now,
+        transcript_analysis=analysis,
+    )
+
+    assert snap is prev_baseline
+    assert turn_metrics.transcript_found is True
+    assert turn_metrics.git_available is True
+    assert turn_metrics.tool_calls == 1
+    assert turn_metrics.changed_files == 0
+    assert turn_metrics.changed_lines == 0
+    assert turn_metrics.duration_seconds == 30.0

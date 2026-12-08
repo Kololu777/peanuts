@@ -26,17 +26,6 @@ def build_artifact_target_path(
     return artifacts_dir / f"{ts}-{slug}-report.html"
 
 
-def build_session_start_message(artifacts_dir: Path) -> str:
-    """Return a concise, React/Web-safe SessionStart rule pointing standalone HTML artifacts to `artifacts_dir`."""
-    target = str(artifacts_dir)
-    return (
-        "[Artifacts Output Rule]\n"
-        "- 対象: ユーザー向けの読み物・視覚資料（作業報告書、設計図解、仕組み解説、比較レビュー）を HTML で作るときのみ適用。\n"
-        f"- 保存先: 外部 CDN 依存なしの単一自己完結 HTML として `{target}/YYYYMMDD-HHMMSS-<project>-<slug>.html` に直接保存し、保存パスを返答する。\n"
-        "- 非対象（絶対に適用しない）: リポジトリのアプリコード（React/Next/Vite/public/index.html 等）、テスト用 HTML、ユーザーが保存先パスを明示したファイル。"
-    )
-
-
 @dataclass(frozen=True)
 class EvaluationResult:
     """Outcome of evaluating `TurnMetrics` against `TriggerConfig`."""

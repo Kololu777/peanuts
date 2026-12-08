@@ -22,8 +22,6 @@ from skills.sweeper.models import (
     SweeperConfig,
     TaskSpec,
     UnifiedReport,
-    fail_on_threshold,
-    severity_level,
 )
 from skills.sweeper.runner import (
     _iter_glob_files,
@@ -37,6 +35,18 @@ from skills.sweeper.runner import (
     run_single_check,
     run_sweeper,
 )
+
+_SEVERITY_LEVEL: dict[Severity, int] = {"info": 1, "warning": 2, "error": 3}
+
+
+def _severity_level(severity: Severity) -> int:
+    return _SEVERITY_LEVEL[severity]
+
+
+def _fail_on_threshold(fail_on: FailOn) -> int:
+    if fail_on == "never":
+        return 99
+    return _SEVERITY_LEVEL[fail_on]
 
 
 def _write_py_tool(path: Path, body: str) -> Path:
@@ -159,7 +169,7 @@ def test_exhaustive_tla_invariants_against_decide_overall_status() -> None:
 
         has_fatal = any(r.is_fatal() for r in runs)
         executed = [r for r in runs if r.status in ("passed", "failed")]
-        max_sev = max((severity_level(f.severity) for f in findings), default=0)
+        max_sev = max((_severity_level(f.severity) for f in findings), default=0)
 
         # ExitCodeConsistentWithStatus
         assert (status in ("passed", "skipped")) == (exit_code == 0)
@@ -190,7 +200,7 @@ def test_exhaustive_tla_invariants_against_decide_overall_status() -> None:
 
         # Threshold agreement when no fatal and >= 1 executed
         if not has_fatal and executed:
-            if fail_on != "never" and max_sev >= fail_on_threshold(fail_on):
+            if fail_on != "never" and max_sev >= _fail_on_threshold(fail_on):
                 assert status == "failed" and exit_code == 1
             else:
                 assert status == "passed" and exit_code == 0

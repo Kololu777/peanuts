@@ -36,20 +36,18 @@ flowchart TB
 | **Hooks** | `src/hooks/<name>/` | 単発プロセス | AI CLI のライフサイクルフック（`SessionStart` / `Stop` 等）でルール注入や軽量計測・割込判定 | **Python 標準ライブラリのみ** |
 | **Skills** | `src/skills/<name>/` | オンデマンド | LLM が苦手な「正確な事実収集」を補助 CLI で行い、判断・編集手順を `SKILL.md` で定義 | **Python 標準ライブラリのみ** |
 
-> `src/peanuts2/` は次期オーケストレータ設計向けの実験枠（WIP）として分離されています。
-
 ---
 
 ## 2. マイクロサービス層の設計原則
 
 `src/bots`・`src/hooks`・`src/skills` の全コンポーネントは、以下の 4 原則に従います。
 
-### 2.1 完全独立（依存ゼロ・共有ライブラリなし）
+### 2.1 完全独立（外部依存ゼロ・コンポーネント間結合の禁止）
 
-- 各コンポーネントは `src/<category>/<name>/` 内で完結します。
+- 各コンポーネントは原則 `src/<category>/<name>/` 内で完結します。
 - サードパーティ Python パッケージだけでなく、`peanuts1`・他カテゴリ・同一カテゴリ内の別コンポーネント（例: `bots.cron` から `bots.github_pr`）への `import` も禁止します。
-- 共通ユーティリティを共有パッケージへ括り出さないことで、1 つのツールの改修が別ツールを壊す暗黙結合を排除します。
-- この境界は各コンポーネント配下の `tests/<category>/<name>/test_independence.py` による **AST 静的検査** で継続的に強制されます。
+- コンポーネント同士の直接参照による暗黙結合を排除するため、原則として共通ユーティリティを共有パッケージへ括り出しません。ただし、Python 標準ライブラリのみで実装された内部共通モジュール `src/skills/_common/` に限り、同一カテゴリ内（`src/skills/` 配下）での利用を許可します。
+- この境界は各コンポーネント配下の `tests/<category>/<name>/test_independence.py` および `tests/skills/_common/test_independence.py` による **AST 静的検査** で継続的に強制され、stdlib-only であることが保証されます。
 
 ### 2.2 プロセス境界での疎結合契約
 
@@ -85,7 +83,7 @@ flowchart TB
 | **Bots** | `peanuts-bot-cron` | `bots.cron` | `CRON_BOT_CONFIG` | — |
 | **Bots** | `peanuts-bot-github-pr` | `bots.github_pr` | `GITHUB_PR_BOT_CONFIG` | `8787` |
 | **Hooks** | `peanuts-hook-artifacts` | `hooks.artifacts_hook` | `PEANUTS_ARTIFACTS_CONFIG` | — |
-| **Hooks** | `peanuts-hook-report` | `hooks.report_hook` | `REPORT_HOOK_CONFIG` | `8787` (`ui`) |
+| **Hooks** | `peanuts-hook-report` | `hooks.report_hook` | `REPORT_HOOK_CONFIG` | — |
 | **Skills** | `peanuts-skill-report` | `skills.report_skill` | `PEANUTS_ARTIFACTS_DIR` | — |
 | **Skills** | `peanuts-skill-dead-code` | `skills.dead_code` | — | — |
 | **Skills** | `peanuts-skill-gh-ci` | `skills.gh_ci` | `BUILDKITE_API_TOKEN`（任意） | — |
@@ -93,9 +91,6 @@ flowchart TB
 
 > **後方互換エイリアス**:
 > 旧ディレクトリ構成（`src/tools/`）からの移行互換として、`peanuts-tool-report-hook`・`peanuts-tool-report-skill`・`peanuts-tool-dead-code` も引き続き `pyproject.toml` に定義されています。新規設定では上記の正式コマンドを使用してください。
->
-> **ポート競合の回避**:
-> `github_pr` と `report_hook ui` はいずれもデフォルトポート `8787` を使用します。複数同時起動する場合は `--port 8788` 等で明示的に分けてください。
 
 ---
 

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import signal
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from types import FrameType
+
+from skills._common.cli_utils import sigterm_guard, split_csv_args
 
 from . import TOOL_VERSION
 from .config import (
@@ -43,16 +43,6 @@ from .renderers import (
 from .runner import filter_report, ingest_artifacts, report_exit_code, run_doctor, run_tester
 
 _PASSTHROUGH_COMMANDS: frozenset[str] = frozenset({"pytest", "coverage", "cov"})
-
-
-def _split_csv_args(values: Sequence[str]) -> list[str]:
-    result: list[str] = []
-    for item in values:
-        for part in item.split(","):
-            cleaned = part.strip()
-            if cleaned:
-                result.append(cleaned)
-    return result
 
 
 def _validate_pct_opt(value: float | None, flag: str) -> float | None:
@@ -495,7 +485,7 @@ def _cmd_run(args: argparse.Namespace, extra_args: Sequence[str]) -> int:
         trust_repo_config=args.trust_repo_config,
     )
 
-    langs = _split_csv_args(args.lang)
+    langs = split_csv_args(args.lang)
     if args.py:
         langs.append("py")
     if args.ts:
@@ -503,7 +493,7 @@ def _cmd_run(args: argparse.Namespace, extra_args: Sequence[str]) -> int:
     if args.rs:
         langs.append("rs")
 
-    suite_ids = _split_csv_args(args.suite)
+    suite_ids = split_csv_args(args.suite)
     scopes = normalize_scopes(args.scope, root=root, cwd=cwd, must_exist=True)
     fail_under = _validate_pct_opt(args.fail_under, "--fail-under")
     diff_fail_under = _validate_pct_opt(args.diff_fail_under, "--diff-fail-under")
@@ -557,7 +547,7 @@ def _cmd_format(args: argparse.Namespace) -> int:
         report = load_cache(root=root, slot=slot, allow_latest_fallback=args.latest)
 
     report_root = Path(report.root)
-    suite_ids = _split_csv_args(args.suite)
+    suite_ids = split_csv_args(args.suite)
     scopes = normalize_scopes(args.scope, root=report_root, cwd=cwd, must_exist=False) if args.scope else ()
 
     filtered = filter_report(
@@ -675,10 +665,6 @@ def _cmd_untrust(args: argparse.Namespace) -> int:
     return 0
 
 
-def _sigterm_to_keyboard_interrupt(_signum: int, _frame: FrameType | None) -> None:
-    raise KeyboardInterrupt("terminated by SIGTERM")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     if "--" in raw_argv:
@@ -704,49 +690,35 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     extra_args = [*unknown, *explicit_extra]
 
-    prev_sigterm = None
-    installed_sigterm = False
-    try:
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
-        signal.signal(signal.SIGTERM, _sigterm_to_keyboard_interrupt)
-        installed_sigterm = True
-    except (ValueError, OSError):
-        pass
-
-    try:
-        if args.command == "pytest":
-            return _cmd_pytest(args, extra_args)
-        if args.command in ("coverage", "cov"):
-            return _cmd_coverage(args, extra_args)
-        if args.command == "run":
-            return _cmd_run(args, extra_args)
-        if args.command == "format":
-            return _cmd_format(args)
-        if args.command == "baseline":
-            return _cmd_baseline(args)
-        if args.command == "list":
-            return _cmd_list(args)
-        if args.command == "doctor":
-            return _cmd_doctor(args)
-        if args.command == "trust":
-            return _cmd_trust(args)
-        if args.command == "untrust":
-            return _cmd_untrust(args)
-        raise ConfigError(f"Unknown command: {args.command!r}")
-    except TesterError as exc:
-        print(f"peanuts-tester: error: {exc}", file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("peanuts-tester: interrupted", file=sys.stderr)
-        return 130
-    except BrokenPipeError:
-        return 0
-    except Exception as exc:
-        print(f"peanuts-tester: internal error: {exc}", file=sys.stderr)
-        return 2
-    finally:
-        if installed_sigterm and prev_sigterm is not None:
-            try:
-                signal.signal(signal.SIGTERM, prev_sigterm)
-            except (ValueError, OSError):
-                pass
+    with sigterm_guard():
+        try:
+            if args.command == "pytest":
+                return _cmd_pytest(args, extra_args)
+            if args.command in ("coverage", "cov"):
+                return _cmd_coverage(args, extra_args)
+            if args.command == "run":
+                return _cmd_run(args, extra_args)
+            if args.command == "format":
+                return _cmd_format(args)
+            if args.command == "baseline":
+                return _cmd_baseline(args)
+            if args.command == "list":
+                return _cmd_list(args)
+            if args.command == "doctor":
+                return _cmd_doctor(args)
+            if args.command == "trust":
+                return _cmd_trust(args)
+            if args.command == "untrust":
+                return _cmd_untrust(args)
+            raise ConfigError(f"Unknown command: {args.command!r}")
+        except TesterError as exc:
+            print(f"peanuts-tester: error: {exc}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            print("peanuts-tester: interrupted", file=sys.stderr)
+            return 130
+        except BrokenPipeError:
+            return 0
+        except Exception as exc:
+            print(f"peanuts-tester: internal error: {exc}", file=sys.stderr)
+            return 2

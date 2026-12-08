@@ -458,7 +458,7 @@ async def _deliver_webhook(output: OutputConfig, event: dict[str, object]) -> Ou
         )
 
 
-def _signal_process_group(proc: asyncio.subprocess.Process, sig: int) -> None:
+def signal_process_group(proc: asyncio.subprocess.Process, sig: int) -> None:
     try:
         if hasattr(os, "killpg") and proc.pid is not None:
             os.killpg(proc.pid, sig)
@@ -592,19 +592,19 @@ async def _deliver_command(
                     timeout=5.0,
                 )
             except TimeoutError:
-                _signal_process_group(proc, signal.SIGKILL)
+                signal_process_group(proc, signal.SIGKILL)
                 for t in (stdin_task, out_task, err_task):
                     if not t.done():
                         t.cancel()
                 await asyncio.gather(stdin_task, out_task, err_task, return_exceptions=True)
         except TimeoutError:
-            _signal_process_group(proc, signal.SIGTERM)
+            signal_process_group(proc, signal.SIGTERM)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
             except TimeoutError:
                 pass
             # Always SIGKILL the process group after grace to eliminate surviving grandchildren.
-            _signal_process_group(proc, signal.SIGKILL)
+            signal_process_group(proc, signal.SIGKILL)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             except TimeoutError:
@@ -620,12 +620,12 @@ async def _deliver_command(
                 error=f"Timed out after {output.timeout_seconds}s",
             )
         except asyncio.CancelledError:
-            _signal_process_group(proc, signal.SIGTERM)
+            signal_process_group(proc, signal.SIGTERM)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             except TimeoutError:
                 pass
-            _signal_process_group(proc, signal.SIGKILL)
+            signal_process_group(proc, signal.SIGKILL)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             except TimeoutError:

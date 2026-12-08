@@ -74,11 +74,7 @@ peanuts-hook-report init -o ~/.config/peanuts/report-hook.toml
 peanuts-hook-report validate -c ~/.config/peanuts/report-hook.toml
 ```
 
-既定の閾値（OR 判定・ターン単体計測）は「5 分以上」「ツール実行 15 回以上」「4 ファイル以上変更」「150 行以上変更」のいずれかです。ブラウザ UI を使ってスライダーで直感的に調整・シミュレーションすることもできます。
-
-```bash
-peanuts-hook-report ui -c ~/.config/peanuts/report-hook.toml --port 8788
-```
+既定の閾値（OR 判定・ターン単体計測）は「5 分以上」「ツール実行 15 回以上」「4 ファイル以上変更」「150 行以上変更」のいずれかです。閾値やルールを変更したい場合は `~/.config/peanuts/report-hook.toml` を編集し、`peanuts-hook-report validate` で検証してください。
 
 ### ステップ 4: 各 AI CLI の Stop Hook へ登録する
 
@@ -96,7 +92,7 @@ peanuts-hook-report guide -c ~/.config/peanuts/report-hook.toml
 # 1. スキル・保存先ディレクトリ・CLI の準備状態を一括診断
 peanuts-skill-report check-flow --providers agy,claude,codex --scope global
 
-# 2. フックのオフライン契約テスト (3 CLI × 4 シナリオ)
+# 2. フックのオフライン契約テスト (3 CLI × 5 シナリオ)
 peanuts-hook-report test-fire -c ~/.config/peanuts/report-hook.toml --provider all
 
 # 3. 実機プリンターテスト (例: claude で実際に Stop Hook が発火するか検証)
@@ -115,7 +111,6 @@ peanuts-hook-report test-live -c ~/.config/peanuts/report-hook.toml --provider c
 
 ## 4. よくあるつまずき
 
-- **ポート `8787` が競合する**: `peanuts-bot-github-pr` と `peanuts-hook-report ui` はどちらも既定ポートが `8787` です。同時起動時は片方に `--port 8788` を指定してください。
 - **過去の未コミット変更で毎回発火してしまう**: `report-hook.toml` の `diff_scope` が `"turn"`（既定）になっているか確認してください。`"turn"` では最新ターンの変更のみを計測します。
 - **設定ファイルや保存先を変えたい**: 環境変数 `REPORT_HOOK_CONFIG` や `PEANUTS_ARTIFACTS_DIR` を設定すると、コマンドごとの `-c` / `--artifacts-dir` 指定を省略できます。
 

@@ -14,7 +14,6 @@ import type {
   CardRecord,
   EventRecord,
   JsonObject,
-  JsonValue,
   OpRequest,
   StageStatus,
 } from "../types";
@@ -812,5 +811,3 @@ export class CanbanSyncStore {
     await this.flushCardDraft(cardId);
   }
 }
-
-export type { JsonValue };

@@ -60,9 +60,3 @@ class PeanutsConfig(BaseModel):
             if item.available and item.name != "mock":
                 return item.name
         raise RuntimeError("No agent CLI found. Install and sign in to Claude Code, Codex, or Antigravity (agy).")
-
-    def resolve_child_provider(self) -> ProviderName:
-        """Choose default child provider if a delegation omits one."""
-        if self.default_child_provider is not None:
-            return self.default_child_provider
-        return self.resolve_root_provider()

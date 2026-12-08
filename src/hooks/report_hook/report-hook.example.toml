@@ -45,11 +45,11 @@ skill_name = "report-skill"
 template = """今回の作業が発火条件を満たしました（{matched_rules} / {summary}）。
 スキル `{skill_name}` に従って人間向けの作業報告書を作成し、完了したら報告してください。"""
 
-[artifacts]
-# 単一 HTML 成果物（作業報告書・図解・解説）の保存先ディレクトリ（空欄で無効）
-dir = "~/.local/share/peanuts-artifacts/artifacts"
-# SessionStart フックで「読み物 HTML だけ単一ファイルでここへ保存」ルールを自動注入する
-inject_on_session_start = true
+# [artifacts] 未指定時は保存先を強制せず、Agent のデフォルト（または artifacts-hook の SessionStart ルール）に委ねます。
+# Stop 発火時に特定の出力ファイルパスを強制したい場合のみ、以下をコメント解除してください:
+# [artifacts]
+# config = "artifacts.toml"
+# dir = "~/.local/share/peanuts-artifacts/artifacts"
 
 [state]
 # プリンターテストのレシート・発火履歴 (decisions.jsonl) の保存先

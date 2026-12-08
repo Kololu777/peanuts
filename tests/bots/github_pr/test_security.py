@@ -837,9 +837,10 @@ async def test_audit4_f08_dedup_race_f09_blank_allowlist_ok_to_test_f10_shell_f1
     ev_old = normalize_github_event(
         "pull_request", _pr_payload(author="ex-member", sender="ex-member"), delivery_id="res-1"
     )[0]
-    st_res.commit_delivery_transaction(
+    was_dup, _ = st_res.check_and_commit_delivery_transaction(
         [(ev_old, True)], delivery_keys=["res-1"], pending_jobs=[("res-1", "r1", ev_old)]
     )
+    assert was_dup is False
     tight_bot = GitHubPRBot(
         GitHubPRBotConfig(
             server=ServerConfig(enabled=True, secret="s"),

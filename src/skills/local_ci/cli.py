@@ -13,6 +13,7 @@ import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 
+from skills._common.skill_bundle import add_install_skill_arguments, run_install_skill_command
 from skills.local_ci import __version__
 from skills.local_ci.config import (
     DEFAULT_CONFIG_FILENAME,
@@ -43,9 +44,7 @@ from skills.local_ci.runner import (
 )
 from skills.local_ci.sandbox import SandboxError, _git_env
 from skills.local_ci.skill_bundle import (
-    ALL_PROVIDERS,
-    ProviderName,
-    ScopeKind,
+    SKILL_NAME,
     SkillInstallError,
     generate_self_hosted_guide,
     install_skill,
@@ -56,25 +55,6 @@ _GIT_FETCH_TIMEOUT = 60.0
 
 class CliError(ValueError):
     """Raised on invalid CLI arguments."""
-
-
-def _parse_providers_arg(raw: str) -> tuple[ProviderName, ...]:
-    cleaned = raw.strip().lower()
-    if cleaned == "all":
-        return ALL_PROVIDERS
-    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-    if not parts:
-        raise CliError("--providers must specify at least one of: agy, claude, codex, all")
-    selected: list[ProviderName] = []
-    for part in parts:
-        if part == "all":
-            return ALL_PROVIDERS
-        if part not in ("agy", "claude", "codex"):
-            raise CliError(f"Unknown provider {part!r}; expected one of agy, claude, codex, all")
-        typed: ProviderName = "agy" if part == "agy" else ("claude" if part == "claude" else "codex")
-        if typed not in selected:
-            selected.append(typed)
-    return tuple(selected)
 
 
 def _redact_remote_url(url: str) -> str:
@@ -476,13 +456,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "install-skill",
         help="Install the bundled `local-ci-run` skill for agy / Claude Code / Codex CLI.",
     )
-    inst_p.add_argument("--providers", default="agy,claude,codex", help="agy, claude, codex, comma-separated, or all.")
-    inst_p.add_argument("--scope", choices=["global", "project"], default="global", help="Install scope.")
-    inst_p.add_argument("--project-root", help="Project root when --scope project is used.")
-    inst_p.add_argument("--symlink", action="store_true", help="Create symlinks instead of copying.")
-    inst_p.add_argument("--force", action="store_true", help="Overwrite existing skill directories.")
-    inst_p.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk.")
-    inst_p.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
+    add_install_skill_arguments(inst_p, skill_name=SKILL_NAME)
 
     return parser
 
@@ -844,40 +818,7 @@ def _cmd_guide(args: argparse.Namespace) -> int:
 
 
 def _cmd_install_skill(args: argparse.Namespace) -> int:
-    providers = _parse_providers_arg(args.providers)
-    scope: ScopeKind = "project" if args.scope == "project" else "global"
-    project_root = Path(args.project_root).expanduser().resolve() if args.project_root else None
-    results = install_skill(
-        providers=providers,
-        scope=scope,
-        project_root=project_root,
-        symlink=bool(args.symlink),
-        force=bool(args.force),
-        dry_run=bool(args.dry_run),
-    )
-    if args.as_json:
-        print(
-            json.dumps(
-                {
-                    "results": [
-                        {
-                            "provider": r.provider,
-                            "target_dir": str(r.target_dir),
-                            "mode": r.mode,
-                            "status": r.status,
-                            "files": list(r.files),
-                        }
-                        for r in results
-                    ]
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return 0
-    for res in results:
-        print(f"[{res.status}] {res.provider}: {res.target_dir} ({res.mode})")
-    return 0
+    return run_install_skill_command(args, install_fn=install_skill, error_cls=CliError)
 
 
 def main(

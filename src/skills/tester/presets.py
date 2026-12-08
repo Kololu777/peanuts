@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from skills._common.cli_utils import normalize_lang as _normalize_lang
+
 from .models import SuiteSpec, TaskSpec, TesterConfig
 
 LANG_ALIASES: dict[str, str] = {
@@ -17,8 +19,7 @@ LANG_ALIASES: dict[str, str] = {
 
 def normalize_lang(lang: str) -> str:
     """Normalize a language / tag string using lowercase + canonical aliases."""
-    cleaned = lang.strip().lower()
-    return LANG_ALIASES.get(cleaned, cleaned)
+    return _normalize_lang(lang, LANG_ALIASES)
 
 
 def get_builtin_config() -> TesterConfig:

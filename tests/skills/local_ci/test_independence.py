@@ -39,6 +39,8 @@ def test_local_ci_skill_has_zero_external_or_cross_package_dependencies() -> Non
                 continue
             if module_name == "skills.local_ci" or module_name.startswith("skills.local_ci."):
                 continue
+            if module_name == "skills._common" or module_name.startswith("skills._common."):
+                continue
             forbidden.append((str(py_file.relative_to(SKILLS_ROOT)), module_name))
 
     assert forbidden == [], f"Unexpected dependencies in local_ci skill: {forbidden}"

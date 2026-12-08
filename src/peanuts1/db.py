@@ -618,16 +618,6 @@ class PeanutsRepository:
             ).fetchone()
             return self._row_to_delegation(row) if row else None
 
-    def list_active_outgoing_delegations(self, caller_id: str) -> list[DelegationRecord]:
-        placeholders = ",".join("?" for _ in ACTIVE_DELEGATION_STATUSES)
-        params = [caller_id, *[s.value for s in ACTIVE_DELEGATION_STATUSES]]
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT * FROM delegations WHERE caller_id = ? AND status IN ({placeholders}) ORDER BY created_at ASC",
-                params,
-            ).fetchall()
-            return [self._row_to_delegation(r) for r in rows]
-
     def list_pending_delegations(self) -> list[DelegationRecord]:
         with self._lock:
             rows = self._conn.execute(

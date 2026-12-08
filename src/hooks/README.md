@@ -24,13 +24,10 @@
 peanuts-hook-report init -o ~/.config/peanuts/report-hook.toml
 peanuts-hook-report validate -c ~/.config/peanuts/report-hook.toml
 
-# 2. ブラウザ UI で閾値をチューニング＆シミュレート (http://127.0.0.1:8787/)
-peanuts-hook-report ui -c ~/.config/peanuts/report-hook.toml
-
-# 3. 対象 CLI (agy / claude / codex) 向けの導入手順書を出力
+# 2. 対象 CLI (agy / claude / codex) 向けの導入手順書を出力
 peanuts-hook-report guide -c ~/.config/peanuts/report-hook.toml
 
-# 4. オフライン契約テスト & 実機プリンターテスト
+# 3. オフライン契約テスト & 実機プリンターテスト
 peanuts-hook-report test-fire -c ~/.config/peanuts/report-hook.toml --provider all
 peanuts-hook-report test-live -c ~/.config/peanuts/report-hook.toml --provider claude
 ```

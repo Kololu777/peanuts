@@ -39,6 +39,8 @@ def test_gh_ci_skill_has_zero_external_or_cross_package_dependencies() -> None:
                 continue
             if module_name == "skills.gh_ci" or module_name.startswith("skills.gh_ci."):
                 continue
+            if module_name == "skills._common" or module_name.startswith("skills._common."):
+                continue
             forbidden.append((str(py_file.relative_to(SKILLS_ROOT)), module_name))
 
     assert forbidden == [], f"Unexpected dependencies in gh_ci skill: {forbidden}"

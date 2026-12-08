@@ -19,8 +19,8 @@ DEFAULT_STATE_DIR = "~/.cache/peanuts-report-hook"
 DEFAULT_ARTIFACTS_DIR = "~/.local/share/peanuts-artifacts/artifacts"
 
 _VALID_TOP_KEYS = frozenset({"enabled", "trigger", "prompt", "artifacts", "state"})
-_VALID_ARTIFACTS_KEYS = frozenset({"config", "dir", "inject_on_session_start"})
-_VALID_SHARED_ARTIFACTS_KEYS = frozenset({"enabled", "dir", "template", "inject_on_session_start", "artifacts"})
+_VALID_ARTIFACTS_KEYS = frozenset({"config", "dir"})
+_VALID_SHARED_ARTIFACTS_KEYS = frozenset({"enabled", "dir", "template", "artifacts"})
 _VALID_TRIGGER_KEYS = frozenset(
     {
         "mode",
@@ -61,8 +61,8 @@ def _resolve_path(raw: str, base_dir: Path | None) -> Path:
     return expanded
 
 
-def _load_shared_artifacts_toml(path: Path) -> tuple[Path | None, bool | None]:
-    """Load shared `artifacts.toml` (flat keys or `[artifacts]` table) returning `(dir, inject_on_session_start)`."""
+def _load_shared_artifacts_toml(path: Path) -> Path | None:
+    """Load shared `artifacts.toml` (flat keys or `[artifacts]` table) returning `dir`."""
     resolved = path.expanduser().resolve()
     if not resolved.is_file():
         raise ConfigError(f"Shared artifacts config file not found: {resolved}")
@@ -80,7 +80,7 @@ def _load_shared_artifacts_toml(path: Path) -> tuple[Path | None, bool | None]:
         nested = data["artifacts"]
         if not isinstance(nested, dict):
             raise ConfigError(f"Shared artifacts config {resolved}: 'artifacts' must be a table ([artifacts])")
-        unknown_nested = set(nested.keys()) - frozenset({"enabled", "dir", "template", "inject_on_session_start"})
+        unknown_nested = set(nested.keys()) - frozenset({"enabled", "dir", "template"})
         if unknown_nested:
             raise ConfigError(
                 f"Shared artifacts config {resolved}: [artifacts] has unknown keys: {sorted(unknown_nested)}"
@@ -98,14 +98,7 @@ def _load_shared_artifacts_toml(path: Path) -> tuple[Path | None, bool | None]:
             raise ConfigError(f"Shared artifacts config {resolved}: 'dir' must be a string")
         shared_dir = _resolve_path(raw_dir.strip(), resolved.parent) if raw_dir.strip() else None
 
-    shared_inject: bool | None = None
-    if "inject_on_session_start" in source_table:
-        raw_inject = source_table["inject_on_session_start"]
-        if not isinstance(raw_inject, bool):
-            raise ConfigError(f"Shared artifacts config {resolved}: 'inject_on_session_start' must be a boolean")
-        shared_inject = raw_inject
-
-    return shared_dir, shared_inject
+    return shared_dir
 
 
 @dataclass(frozen=True)
@@ -152,10 +145,9 @@ class PromptConfig:
 
 @dataclass(frozen=True)
 class ArtifactsConfig:
-    """Optional target directory for standalone single-file HTML artifacts (used by Stop & SessionStart)."""
+    """Optional target directory for standalone single-file HTML artifacts (used on Stop firing)."""
 
     dir: Path | None = None
-    inject_on_session_start: bool = True
 
 
 @dataclass(frozen=True)
@@ -310,13 +302,12 @@ def parse_config_dict(
         raise ConfigError(f"[artifacts] has unknown keys: {sorted(unknown_artifacts)}")
 
     shared_dir: Path | None = None
-    shared_inject: bool | None = None
     raw_art_cfg = raw_artifacts.get("config")
     if raw_art_cfg is not None:
         if not isinstance(raw_art_cfg, str):
             raise ConfigError("[artifacts].config must be a string")
         if raw_art_cfg.strip():
-            shared_dir, shared_inject = _load_shared_artifacts_toml(_resolve_path(raw_art_cfg.strip(), base_dir))
+            shared_dir = _load_shared_artifacts_toml(_resolve_path(raw_art_cfg.strip(), base_dir))
 
     if "dir" in raw_artifacts:
         raw_art_dir = raw_artifacts["dir"]
@@ -328,18 +319,7 @@ def parse_config_dict(
     else:
         artifacts_dir = shared_dir
 
-    if "inject_on_session_start" in raw_artifacts:
-        raw_inject_ss = raw_artifacts["inject_on_session_start"]
-        if not isinstance(raw_inject_ss, bool):
-            raise ConfigError("[artifacts].inject_on_session_start must be a boolean")
-        inject_ss = raw_inject_ss
-    else:
-        inject_ss = shared_inject if shared_inject is not None else True
-
-    artifacts_cfg = ArtifactsConfig(
-        dir=artifacts_dir,
-        inject_on_session_start=inject_ss,
-    )
+    artifacts_cfg = ArtifactsConfig(dir=artifacts_dir)
 
     # [state]
     raw_state = data.get("state", {})
@@ -413,41 +393,6 @@ def contract_home_path(path: Path) -> str:
     return "~" if rel_posix == "." else f"~/{rel_posix}"
 
 
-def config_to_dict(cfg: ReportHookConfig) -> dict[str, object]:
-    """Convert a `ReportHookConfig` into a JSON-serializable nested dictionary."""
-    return {
-        "enabled": cfg.enabled,
-        "trigger": {
-            "mode": cfg.trigger.mode,
-            "diff_scope": cfg.trigger.diff_scope,
-            "min_duration_seconds": cfg.trigger.min_duration_seconds,
-            "min_tool_calls": cfg.trigger.min_tool_calls,
-            "min_assistant_turns": cfg.trigger.min_assistant_turns,
-            "min_changed_files": cfg.trigger.min_changed_files,
-            "min_changed_lines": cfg.trigger.min_changed_lines,
-            "respect_gitignore": cfg.trigger.respect_gitignore,
-            "exclude_paths": list(cfg.trigger.exclude_paths),
-            "include_untracked": cfg.trigger.include_untracked,
-            "cooldown_seconds": cfg.trigger.cooldown_seconds,
-            "skip_subagents": cfg.trigger.skip_subagents,
-            "require_changes": cfg.trigger.require_changes,
-        },
-        "prompt": {
-            "skill_name": cfg.prompt.skill_name,
-            "template": cfg.prompt.template,
-        },
-        "artifacts": {
-            "dir": contract_home_path(cfg.artifacts.dir) if cfg.artifacts.dir is not None else "",
-            "inject_on_session_start": cfg.artifacts.inject_on_session_start,
-        },
-        "state": {
-            "state_dir": contract_home_path(cfg.state.state_dir),
-            "log_decisions": cfg.state.log_decisions,
-            "max_log_entries": cfg.state.max_log_entries,
-        },
-    }
-
-
 def dump_config_toml(cfg: ReportHookConfig) -> str:
     """Serialize a `ReportHookConfig` to clean, readable TOML."""
     t = cfg.trigger
@@ -484,7 +429,6 @@ def dump_config_toml(cfg: ReportHookConfig) -> str:
         "",
         "[artifacts]",
         f"dir = {_toml_quote(contract_home_path(cfg.artifacts.dir) if cfg.artifacts.dir is not None else '')}",
-        f"inject_on_session_start = {'true' if cfg.artifacts.inject_on_session_start else 'false'}",
         "",
         "[state]",
         f"state_dir = {_toml_quote(contract_home_path(s.state_dir))}",

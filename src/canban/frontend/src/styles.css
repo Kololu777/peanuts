@@ -383,7 +383,6 @@ button {
 }
 .text-input::placeholder,
 .editor-textarea::placeholder,
-.tag-input::placeholder,
 .detail-title-input::placeholder {
   color: var(--muted);
   opacity: 0.75;
@@ -838,23 +837,6 @@ button {
   margin-bottom: 0;
 }
 
-.plugin-preview {
-  margin-bottom: 0;
-}
-.preview-snippet {
-  margin: 0 0 10px;
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.preview-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
 .meta-chip {
   display: inline-flex;
   align-items: center;
@@ -871,27 +853,6 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.meta-chip.chip-ok {
-  color: var(--ok);
-  background: var(--ok-bg);
-  border-color: color-mix(in srgb, var(--ok) 26%, transparent);
-}
-.meta-chip.chip-warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-  border-color: color-mix(in srgb, var(--warn) 28%, transparent);
-}
-.meta-chip.chip-danger {
-  color: var(--danger);
-  background: var(--danger-bg);
-  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-}
-.diff-plus {
-  color: var(--ok);
-}
-.diff-minus {
-  color: var(--danger);
 }
 
 /* ── Click-to-move controls ──────────────────────────────────────────────
@@ -1083,9 +1044,6 @@ button {
 }
 
 @media (hover: none), (pointer: coarse) {
-  .plugin-preview {
-    margin-bottom: 8px;
-  }
   .card-title:not(:last-child) {
     margin-bottom: 8px;
   }
@@ -1415,289 +1373,6 @@ button {
   letter-spacing: 0.06em;
 }
 
-.checklist-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.checklist-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 6px 3px 4px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  transition: background var(--fast) ease;
-}
-.checklist-row:hover {
-  background: var(--surface-2);
-}
-.checklist-row.is-done .checklist-text {
-  text-decoration: line-through;
-  text-decoration-color: var(--border-strong);
-  color: var(--muted);
-}
-.checklist-row.is-done .icon-btn:first-child {
-  color: var(--ok);
-}
-.checklist-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.inline-add-row {
-  display: flex;
-  gap: 8px;
-}
-
-.tag-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.tag-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  background: var(--accent-bg);
-  color: var(--accent-hover);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  padding: 0 4px 0 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-}
-.tag-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  background: transparent;
-  border: none;
-  border-radius: 999px;
-  color: inherit;
-  opacity: 0.6;
-  cursor: pointer;
-  padding: 0;
-  line-height: 1;
-}
-.tag-remove:hover {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 16%, transparent);
-}
-.tag-input {
-  height: 22px;
-  background: transparent;
-  border: 1px dashed var(--border-strong);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 0 10px;
-  font: inherit;
-  font-size: 11.5px;
-  width: 170px;
-  transition:
-    border-color var(--fast) ease,
-    box-shadow var(--fast) ease;
-}
-.tag-input:focus {
-  outline: none;
-  border-style: solid;
-  border-color: var(--accent);
-  box-shadow: var(--ring);
-}
-
-/* ── Code & Diff plugin ─────────────────────────────────────────────────── */
-.code-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.code-toolbar .text-input {
-  flex: 1 1 220px;
-}
-.code-toolbar .select-input {
-  width: auto;
-}
-.segmented-mini {
-  display: inline-flex;
-  gap: 1px;
-  padding: 2px;
-  background: var(--lane);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-.segmented-mini button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  background: transparent;
-  color: var(--muted);
-  border: 1px solid transparent;
-  border-radius: 5px;
-  padding: 0 9px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background var(--fast) ease,
-    color var(--fast) ease;
-}
-.segmented-mini button:hover:not(.active) {
-  color: var(--text);
-}
-.segmented-mini button.active {
-  background: var(--surface-raised);
-  border-color: var(--border-strong);
-  color: var(--text);
-  font-weight: 550;
-  box-shadow: var(--sheen), var(--shadow-sm);
-}
-
-.raw-code-editors {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 14px;
-}
-
-.code-viewer,
-.split-diff-viewer {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow-x: auto;
-  font-size: 12px;
-  line-height: 1.6;
-  padding: 8px 0;
-}
-.code-line {
-  display: flex;
-  padding: 0 12px;
-  white-space: pre;
-}
-.code-gutter {
-  width: 36px;
-  text-align: right;
-  padding-right: 12px;
-  user-select: none;
-  flex-shrink: 0;
-  color: var(--muted);
-  opacity: 0.6;
-}
-.diff-line-add {
-  background: color-mix(in srgb, var(--ok) 13%, transparent);
-  box-shadow: inset 2px 0 0 var(--ok);
-}
-.diff-line-del {
-  background: color-mix(in srgb, var(--danger) 13%, transparent);
-  box-shadow: inset 2px 0 0 var(--danger);
-}
-.diff-line-hunk {
-  background: var(--info-bg);
-  color: var(--info);
-}
-
-.split-diff-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-}
-.split-cell {
-  padding: 1px 10px;
-  white-space: pre;
-  overflow-x: auto;
-  border-right: 1px solid var(--border);
-}
-.split-cell:last-child {
-  border-right: none;
-}
-.diff-cell-add {
-  background: color-mix(in srgb, var(--ok) 13%, transparent);
-}
-.diff-cell-del {
-  background: color-mix(in srgb, var(--danger) 13%, transparent);
-}
-.diff-cell-hunk {
-  background: var(--info-bg);
-  color: var(--info);
-}
-.diff-cell-empty {
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-}
-
-/* ── Calendar plugin ────────────────────────────────────────────────────── */
-.calendar-inputs-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-.calendar-widget {
-  max-width: 360px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 12px;
-  box-shadow: var(--sheen);
-}
-.calendar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-.calendar-month-label {
-  font-weight: 600;
-  font-size: 13px;
-  letter-spacing: -0.01em;
-  font-variant-numeric: tabular-nums;
-}
-.calendar-weekdays,
-.calendar-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
-  text-align: center;
-}
-.calendar-weekdays {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--muted);
-  margin-bottom: 6px;
-}
-.calendar-cell {
-  height: 34px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: background var(--fast) ease;
-}
-.calendar-cell:hover:not(.empty) {
-  background: var(--surface-hover);
-}
-.calendar-cell.empty {
-  cursor: default;
-}
-.calendar-cell.in-range {
-  background: var(--accent-bg);
-}
-.calendar-cell.is-start {
-  border-color: var(--accent);
-  font-weight: 600;
-}
-.calendar-cell.is-due,
-.calendar-cell.is-due:hover {
-  background: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 600;
-}
-
 /* ── Modal, placeholders & toasts ───────────────────────────────────────── */
 .modal-backdrop {
   position: fixed;
@@ -1741,11 +1416,6 @@ button {
 }
 .modal-form > .text-input {
   margin-bottom: 6px;
-}
-.modal-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
 }
 .modal-field {
   display: flex;
@@ -2068,9 +1738,6 @@ button {
   .detail-title-block {
     padding-left: 14px;
     padding-right: 14px;
-  }
-  .modal-row {
-    grid-template-columns: 1fr;
   }
 }
 

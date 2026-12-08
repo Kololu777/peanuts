@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-import os
-import re
-import signal
-import stat
-import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
+
+from skills._common.byot_runner import (
+    build_subprocess_env,
+    execute_process,
+    matches_when_exists,
+    probe_version,
+    report_exit_code_for_status,
+)
+from skills._common.byot_runner import (
+    matches_scope as _matches_scope,
+)
+from skills._common.text_sanitize import tail_detail as _tail_detail
 
 from . import SCHEMA_VERSION, TOOL_VERSION
 from .config import resolve_binary, resolve_suite_cwd
@@ -26,7 +32,6 @@ from .converters import (
     detect_coverage_converter,
     merge_parsed_coverages,
     read_safe_artifact_text,
-    redact_secrets,
 )
 from .diff_baseline import (
     apply_diff_coverage,
@@ -54,224 +59,14 @@ from .models import (
     failure_sort_key,
 )
 
-_GLOB_CHARS = frozenset({"*", "?", "["})
-_MAX_DETAIL_CHARS = 500
-
-_ALWAYS_IGNORE_DIRS: frozenset[str] = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "node_modules",
-        ".next",
-        ".nuxt",
-        ".turbo",
-        ".tox",
-    }
-)
-_ROOT_ONLY_IGNORE_DIRS: frozenset[str] = frozenset({"dist", "build", "target", "coverage"})
-
-
-@lru_cache(maxsize=256)
-def _compile_glob_regex(pattern: str) -> re.Pattern[str]:
-    """Compile a POSIX path glob into an anchored regex where `*` does not cross `/`."""
-    pat = pattern.replace("\\", "/")
-    out: list[str] = ["^"]
-    i = 0
-    n = len(pat)
-    while i < n:
-        ch = pat[i]
-        if ch == "*":
-            if i + 1 < n and pat[i + 1] == "*":
-                if i + 2 < n and pat[i + 2] == "/":
-                    out.append("(?:.+/)?")
-                    i += 3
-                else:
-                    out.append(".*")
-                    i += 2
-            else:
-                out.append("[^/]*")
-                i += 1
-        elif ch == "?":
-            out.append("[^/]")
-            i += 1
-        elif ch == "[":
-            j = i + 1
-            if j < n and pat[j] in ("!", "^"):
-                j += 1
-            if j < n and pat[j] == "]":
-                j += 1
-            while j < n and pat[j] != "]":
-                j += 1
-            if j >= n:
-                out.append(re.escape(ch))
-                i += 1
-            else:
-                body = pat[i + 1 : j]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                if body.startswith("^"):
-                    out.append(f"[{body}/]")
-                else:
-                    out.append(f"[{body}]")
-                i = j + 1
-        else:
-            out.append(re.escape(ch))
-            i += 1
-    out.append("$")
-    return re.compile("".join(out))
-
-
-def _is_safe_regular_file(path: Path, root_resolved: Path) -> bool:
-    try:
-        lst = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(lst.st_mode):
-        try:
-            resolved = path.resolve()
-            if not resolved.is_relative_to(root_resolved):
-                return False
-            st = resolved.stat()
-        except OSError:
-            return False
-        return stat.S_ISREG(st.st_mode)
-    return stat.S_ISREG(lst.st_mode)
-
-
-def _iter_glob_files(suite_cwd: Path, pattern: str, *, root: Path | None = None) -> list[str]:
-    if not suite_cwd.is_dir():
-        return []
-    root_resolved = (root if root is not None else suite_cwd).resolve()
-    matched: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(suite_cwd, followlinks=False):
-        rel_dir = Path(dirpath).relative_to(suite_cwd)
-        is_root_dir = rel_dir == Path(".")
-        dirnames[:] = sorted(
-            d for d in dirnames if d not in _ALWAYS_IGNORE_DIRS and (not is_root_dir or d not in _ROOT_ONLY_IGNORE_DIRS)
-        )
-        for fname in sorted(filenames):
-            rel_posix = fname if is_root_dir else f"{rel_dir.as_posix()}/{fname}"
-            if _compile_glob_regex(pattern).match(rel_posix) is not None:
-                if _is_safe_regular_file(Path(dirpath) / fname, root_resolved):
-                    matched.append(rel_posix)
-    return matched
-
-
-def matches_when_exists(patterns: Sequence[str], suite_cwd: Path, *, root: Path | None = None) -> bool:
-    """Evaluate any-of `when_exists` patterns relative to `suite_cwd`."""
-    if not patterns:
-        return True
-    if not suite_cwd.is_dir():
-        return False
-    root_resolved = (root if root is not None else suite_cwd).resolve()
-    for pat in patterns:
-        if any(ch in pat for ch in _GLOB_CHARS):
-            if _iter_glob_files(suite_cwd, pat, root=root_resolved):
-                return True
-        else:
-            candidate = suite_cwd / pat
-            if candidate.exists():
-                try:
-                    if candidate.resolve().is_relative_to(root_resolved):
-                        return True
-                except OSError:
-                    continue
-    return False
-
-
-def _strip_dot_slash(path_str: str) -> str:
-    s = path_str.replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.rstrip("/")
-
 
 def matches_scope(path_str: str, scopes: Sequence[str]) -> bool:
     """Return True if `path_str` matches at least one normalized root-relative scope prefix."""
-    if not scopes:
-        return True
-    if not path_str:
-        return True
-    norm = _strip_dot_slash(path_str)
-    for scope in scopes:
-        clean = _strip_dot_slash(scope)
-        if not clean or clean == ".":
-            return True
-        if norm == clean or norm.startswith(clean + "/"):
-            return True
-    return False
-
-
-def _tail_detail(stderr: str, stdout: str, fallback: str) -> str:
-    text = stderr.strip() or stdout.strip()
-    if not text:
-        return fallback
-    text = redact_secrets(text)
-    if len(text) > _MAX_DETAIL_CHARS:
-        return f"{fallback}: ...{text[-_MAX_DETAIL_CHARS:]}"
-    return f"{fallback}: {text}"
+    return _matches_scope(path_str, scopes, allow_empty=True)
 
 
 def _build_env(spec: SuiteSpec) -> dict[str, str]:
-    env = dict(os.environ)
-    env.pop("FORCE_COLOR", None)
-    env.pop("CLICOLOR_FORCE", None)
-    env.pop("PYTEST_ADDOPTS", None)
-    env.update(spec.env)
-    env["NO_COLOR"] = "1"
-    return env
-
-
-def _terminate_process_group(proc: subprocess.Popen[str]) -> tuple[str, str]:
-    """Terminate the entire process group (POSIX) cleanly on timeout/interrupt and reap output."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except OSError:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-
-    out = ""
-    err = ""
-    timed_out_grace = False
-    try:
-        out, err = proc.communicate(timeout=2.0)
-    except subprocess.TimeoutExpired:
-        timed_out_grace = True
-
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-
-    if timed_out_grace:
-        try:
-            out, err = proc.communicate(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                pass
-            out, err = "", ""
-
-    return out or "", err or ""
+    return build_subprocess_env(spec.env, drop_vars=("PYTEST_ADDOPTS",))
 
 
 def _expand_suite_cmd(
@@ -311,45 +106,6 @@ def _expand_suite_cmd(
     return tuple(expanded)
 
 
-def _execute_process(
-    cmd: Sequence[str],
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_s: int,
-) -> tuple[int | None, str, str, bool, str | None]:
-    """Run subprocess safely in a new session with SIGKILL group cleanup on timeout/interrupt."""
-    try:
-        proc = subprocess.Popen(
-            list(cmd),
-            cwd=str(cwd),
-            env=env,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return None, "", "", False, str(exc)
-
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        stdout, stderr = _terminate_process_group(proc)
-        return None, stdout, stderr, True, None
-    except BaseException:
-        _terminate_process_group(proc)
-        raise
-
-    rc = proc.returncode
-    assert isinstance(rc, int)
-    return rc, stdout, stderr, False, None
-
-
 def _run_standalone_coverage_py_fallback(
     *,
     cov_bin: Path,
@@ -374,7 +130,7 @@ def _run_standalone_coverage_py_fallback(
         f"--junitxml={junit_path}",
         *extra_args,
     )
-    rc, stdout, stderr, timed_out, launch_err = _execute_process(
+    rc, stdout, stderr, timed_out, launch_err = execute_process(
         run_cmd,
         cwd=suite_cwd,
         env=env,
@@ -392,7 +148,7 @@ def _run_standalone_coverage_py_fallback(
             str(cov_path),
             "--ignore-errors",
         )
-        _execute_process(xml_cmd, cwd=suite_cwd, env=env, timeout_s=min(timeout_s, 120))
+        execute_process(xml_cmd, cwd=suite_cwd, env=env, timeout_s=min(timeout_s, 120))
 
     return run_cmd, rc, stdout, stderr, False, None
 
@@ -508,7 +264,7 @@ def run_single_suite(
         uses_out_file = any("{output_file}" in tok for tok in spec.cmd)
         uses_cov_dir = any("{cov_dir}" in tok for tok in spec.cmd)
 
-        exit_code, stdout, stderr, timed_out, launch_err = _execute_process(
+        exit_code, stdout, stderr, timed_out, launch_err = execute_process(
             resolved_cmd,
             cwd=suite_cwd,
             env=env,
@@ -983,11 +739,7 @@ def decide_overall_status(
 
 
 def report_exit_code(report: UnifiedTestReport) -> int:
-    if report.status == "error":
-        return 2
-    if report.status == "failed":
-        return 1
-    return 0
+    return report_exit_code_for_status(report.status)
 
 
 def run_tester(
@@ -1340,25 +1092,6 @@ def filter_report(
     )
 
 
-def _probe_version(bin_path: Path, env: dict[str, str]) -> str | None:
-    """Safe version probe for `pter doctor` in an isolated empty temp directory (never passes `version` arg)."""
-    with tempfile.TemporaryDirectory(prefix="peanuts-tester-probe-") as tmpdir:
-        for flag in ("--version", "-V"):
-            rc, out, err, timed_out, launch_err = _execute_process(
-                [str(bin_path), flag],
-                cwd=Path(tmpdir),
-                env=env,
-                timeout_s=5,
-            )
-            if launch_err is not None or timed_out:
-                continue
-            if rc == 0:
-                text = (out or err or "").strip()
-                if text:
-                    return text.splitlines()[0].strip()[:120]
-    return None
-
-
 def run_doctor(
     config: TesterConfig,
     *,
@@ -1386,7 +1119,11 @@ def run_doctor(
             if (cwd_exists and when_matched)
             else (None, None)
         )
-        version = _probe_version(bin_path, env) if (bin_path is not None and when_matched) else None
+        version = (
+            probe_version(bin_path, env=env, temp_prefix="peanuts-tester-probe-")
+            if (bin_path is not None and when_matched)
+            else None
+        )
 
         status: DoctorStatus
         if not cwd_exists:

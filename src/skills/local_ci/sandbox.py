@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import io
 import os
 import posixpath
@@ -108,63 +107,6 @@ def _git_env() -> dict[str, str]:
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_ATTR_NOSYSTEM"] = "1"
     return env
-
-
-def _safe_extract_tar_bytes(tar_bytes: bytes, dest_dir: Path) -> None:
-    """Safely extract a tar archive into `dest_dir`, rejecting path traversal, hardlinks, and symlink chains."""
-    dest_resolved = dest_dir.resolve()
-    supports_filter = "filter" in inspect.signature(tarfile.TarFile.extractall).parameters
-    symlink_paths: set[Path] = set()
-    try:
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
-            members = tf.getmembers()
-            for member in members:
-                if member.isdev() or member.isfifo():
-                    raise SandboxError(f"Refusing to extract special device/FIFO from archive: {member.name!r}")
-                target = (dest_resolved / member.name).resolve()
-                try:
-                    target.relative_to(dest_resolved)
-                except ValueError as exc:
-                    raise SandboxError(f"Archive path traversal blocked: {member.name!r}") from exc
-                # Defense-in-depth for Python 3.11.0-3.11.3 (before PEP 706 filter='data'):
-                # reject members traversing through any symlink directory defined in the archive.
-                for parent in target.parents:
-                    if parent == dest_resolved:
-                        break
-                    if parent in symlink_paths:
-                        raise SandboxError(f"Archive member traverses symlink parent: {member.name!r}")
-                if member.issym():
-                    if not supports_filter and (
-                        member.linkname.startswith("/") or ".." in posixpath.normpath(member.linkname).split("/")
-                    ):
-                        raise SandboxError(f"Archive symlink escape blocked: {member.name!r} -> {member.linkname!r}")
-                    link_target = (target.parent / member.linkname).resolve()
-                    try:
-                        link_target.relative_to(dest_resolved)
-                    except ValueError as exc:
-                        raise SandboxError(
-                            f"Archive symlink escape blocked: {member.name!r} -> {member.linkname!r}"
-                        ) from exc
-                    symlink_paths.add(target)
-                elif member.islnk():
-                    # Hardlink targets in tar archives are relative to archive root (`dest_resolved`).
-                    link_target = (dest_resolved / member.linkname).resolve()
-                    try:
-                        link_target.relative_to(dest_resolved)
-                    except ValueError as exc:
-                        raise SandboxError(
-                            f"Archive hardlink escape blocked: {member.name!r} -> {member.linkname!r}"
-                        ) from exc
-            if supports_filter:
-                tf.extractall(dest_resolved, filter="data")
-            else:
-                tf.extractall(dest_resolved)
-            _verify_all_symlinks_confined(dest_resolved)
-    except SandboxError:
-        shutil.rmtree(dest_resolved, ignore_errors=True)
-        raise
-    except (tarfile.TarError, OSError) as exc:
-        raise SandboxError(f"Failed to safely extract archive: {exc}") from exc
 
 
 def _is_sensitive_filename(name: str) -> bool:

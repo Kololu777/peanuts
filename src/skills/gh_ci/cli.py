@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from skills._common.skill_bundle import add_install_skill_arguments, run_install_skill_command
 from skills.gh_ci import __version__
 from skills.gh_ci.formatter import format_ci_report_markdown, format_pr_list_markdown
 from skills.gh_ci.gh_client import (
@@ -22,9 +23,7 @@ from skills.gh_ci.gh_client import (
     watch_pr_ci,
 )
 from skills.gh_ci.skill_bundle import (
-    ALL_PROVIDERS,
-    ProviderName,
-    ScopeKind,
+    SKILL_NAME,
     SkillInstallError,
     install_skill,
 )
@@ -32,25 +31,6 @@ from skills.gh_ci.skill_bundle import (
 
 class CliError(ValueError):
     """Raised on invalid CLI arguments."""
-
-
-def _parse_providers_arg(raw: str) -> tuple[ProviderName, ...]:
-    cleaned = raw.strip().lower()
-    if cleaned == "all":
-        return ALL_PROVIDERS
-    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-    if not parts:
-        raise CliError("--providers must specify at least one of: agy, claude, codex, all")
-    selected: list[ProviderName] = []
-    for part in parts:
-        if part == "all":
-            return ALL_PROVIDERS
-        if part not in ("agy", "claude", "codex"):
-            raise CliError(f"Unknown provider {part!r}; expected one of agy, claude, codex, all")
-        typed: ProviderName = "agy" if part == "agy" else ("claude" if part == "claude" else "codex")
-        if typed not in selected:
-            selected.append(typed)
-    return tuple(selected)
 
 
 def _add_common_gh_args(parser: argparse.ArgumentParser) -> None:
@@ -159,22 +139,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "install-skill",
         help="Install the bundled `gh-ci-check` skill for agy / Claude Code / Codex CLI.",
     )
-    inst_p.add_argument(
-        "--providers",
-        default="agy,claude,codex",
-        help="Comma-separated providers or 'all' (default: agy,claude,codex).",
-    )
-    inst_p.add_argument(
-        "--scope",
-        choices=["global", "project"],
-        default="global",
-        help="Install globally or into the current project (default: global).",
-    )
-    inst_p.add_argument("--project-root", help="Project root when --scope project is used.")
-    inst_p.add_argument("--symlink", action="store_true", help="Create symlinks instead of copying files.")
-    inst_p.add_argument("--force", action="store_true", help="Overwrite existing skill directories.")
-    inst_p.add_argument("--dry-run", action="store_true", help="Show planned changes without modifying disk.")
-    inst_p.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
+    add_install_skill_arguments(inst_p, skill_name=SKILL_NAME)
 
     return parser
 
@@ -394,40 +359,7 @@ def _cmd_watch(
 
 
 def _cmd_install_skill(args: argparse.Namespace) -> int:
-    providers = _parse_providers_arg(args.providers)
-    scope: ScopeKind = "project" if args.scope == "project" else "global"
-    project_root = Path(args.project_root).expanduser().resolve() if args.project_root else None
-    results = install_skill(
-        providers=providers,
-        scope=scope,
-        project_root=project_root,
-        symlink=bool(args.symlink),
-        force=bool(args.force),
-        dry_run=bool(args.dry_run),
-    )
-    if args.as_json:
-        print(
-            json.dumps(
-                {
-                    "results": [
-                        {
-                            "provider": r.provider,
-                            "target_dir": str(r.target_dir),
-                            "mode": r.mode,
-                            "status": r.status,
-                            "files": list(r.files),
-                        }
-                        for r in results
-                    ]
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return 0
-    for res in results:
-        print(f"[{res.status}] {res.provider}: {res.target_dir} ({res.mode})")
-    return 0
+    return run_install_skill_command(args, install_fn=install_skill, error_cls=CliError)
 
 
 def main(

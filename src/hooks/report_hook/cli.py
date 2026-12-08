@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hooks.report_hook import __version__
 from hooks.report_hook.config import (
@@ -18,13 +19,7 @@ from hooks.report_hook.config import (
     ConfigError,
     load_config,
 )
-from hooks.report_hook.guide import ScopeKind, generate_setup_guide
-from hooks.report_hook.printer_test import (
-    run_hook_pipeline,
-    run_live_printer_test,
-    run_offline_printer_tests,
-    run_session_start_pipeline,
-)
+from hooks.report_hook.printer_test import run_hook_pipeline
 from hooks.report_hook.providers import ALL_PROVIDERS, ProviderChoice, ProviderName
 from hooks.report_hook.state import (
     ArmedProvider,
@@ -33,7 +28,9 @@ from hooks.report_hook.state import (
     read_decision_log,
     read_test_receipt,
 )
-from hooks.report_hook.ui_server import serve_ui
+
+if TYPE_CHECKING:
+    from hooks.report_hook.guide import ScopeKind
 
 DEFAULT_EXAMPLE_TOML = f"""# Peanuts standalone report-hook configuration
 # Guide generation: peanuts-tool-report-hook guide -c report-hook.toml
@@ -82,12 +79,11 @@ skill_name = "report-skill"
 #   {{artifacts_dir}}, {{artifact_path}}
 template = \"\"\"{DEFAULT_PROMPT_TEMPLATE}\"\"\"
 
-[artifacts]
-# 単一 HTML 成果物（作業報告書・図解・解説）の保存先ディレクトリ（空欄で無効）
-# Scope や手元のビューアでそのまま開けるフォルダを指定してください
-dir = "{DEFAULT_ARTIFACTS_DIR}"
-# SessionStart フックで「読み物 HTML だけ単一ファイルでここへ保存」ルールを自動注入する
-inject_on_session_start = true
+# [artifacts] 未指定時は保存先を強制せず、Agent のデフォルト（または artifacts-hook の SessionStart ルール）に委ねます。
+# Stop 発火時に特定の出力ファイルパスを強制したい場合のみ、以下をコメント解除してください:
+# [artifacts]
+# config = "artifacts.toml"
+# dir = "{DEFAULT_ARTIFACTS_DIR}"
 
 [state]
 # プリンターテストのレシート・発火履歴 (decisions.jsonl) の保存先
@@ -148,19 +144,6 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p = subparsers.add_parser("run", help="Execute as a Stop hook (reads JSON from stdin, writes JSON to stdout).")
     run_p.add_argument("-c", "--config", help="Path to TOML config file (or REPORT_HOOK_CONFIG env var).")
     run_p.add_argument(
-        "--provider",
-        choices=["auto", "agy", "claude", "codex"],
-        default="auto",
-        help="Target CLI dialect (default: auto-detect from stdin JSON).",
-    )
-
-    # session-start (inject artifacts_dir rule at session startup)
-    ss_p = subparsers.add_parser(
-        "session-start",
-        help="Execute as a SessionStart hook (injects standalone HTML artifacts_dir rule).",
-    )
-    ss_p.add_argument("-c", "--config", help="Path to TOML config file (or REPORT_HOOK_CONFIG env var).")
-    ss_p.add_argument(
         "--provider",
         choices=["auto", "agy", "claude", "codex"],
         default="auto",
@@ -273,20 +256,6 @@ def _build_parser() -> argparse.ArgumentParser:
     hist_p.add_argument("--limit", type=int, default=20, help="Number of recent entries to display (default: 20).")
     hist_p.add_argument("--fired-only", action="store_true", help="Show only turns where the hook fired.")
 
-    # ui (PoC local HTML tuner UI)
-    ui_p = subparsers.add_parser(
-        "ui",
-        help="Launch a zero-dependency local HTML UI to tune thresholds, simulate firing, copy guides, and run printer tests.",
-    )
-    ui_p.add_argument(
-        "-c",
-        "--config",
-        help="Path to TOML config file (defaults to REPORT_HOOK_CONFIG or ./report-hook.toml).",
-    )
-    ui_p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
-    ui_p.add_argument("--port", type=int, default=8787, help="Bind port (default: 8787).")
-    ui_p.add_argument("--no-open", action="store_true", help="Do not automatically open the browser.")
-
     return parser
 
 
@@ -310,24 +279,6 @@ def _cmd_validate(config_path: str | None) -> int:
         f"OK ({state_label}): mode={cfg.trigger.mode}, skill={cfg.prompt.skill_name}, "
         f"thresholds=[{active_desc}], state_dir={cfg.state.state_dir}"
     )
-    return 0
-
-
-def _cmd_session_start(config_path: str | None, provider: ProviderChoice) -> int:
-    cfg = load_config(_resolve_config_path(config_path))
-    raw_stdin = sys.stdin.read().strip()
-    payload: dict[str, object] = {}
-    if raw_stdin:
-        try:
-            parsed = json.loads(raw_stdin)
-            if isinstance(parsed, dict):
-                payload = parsed
-        except json.JSONDecodeError:
-            sys.stdout.write("{}\n")
-            return 0
-
-    response = run_session_start_pipeline(cfg, payload, provider=provider)
-    sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -359,6 +310,8 @@ def _cmd_guide(
     base_command: str | None,
     output: str | None,
 ) -> int:
+    from hooks.report_hook.guide import generate_setup_guide
+
     resolved = _resolve_config_path(config_path).expanduser().resolve()
     cfg = load_config(resolved)
     providers = _parse_providers_arg(providers_raw)
@@ -382,6 +335,8 @@ def _cmd_guide(
 
 
 def _cmd_test_fire(config_path: str | None, provider_raw: str) -> int:
+    from hooks.report_hook.printer_test import run_offline_printer_tests
+
     cfg = load_config(_resolve_config_path(config_path))
     providers = _parse_providers_arg(provider_raw)
     checks = run_offline_printer_tests(cfg, providers=providers)
@@ -441,6 +396,8 @@ def _cmd_test_status(config_path: str | None, wait_seconds: float) -> int:
 
 
 def _cmd_test_live(config_path: str | None, provider: ProviderName, timeout: float) -> int:
+    from hooks.report_hook.printer_test import run_live_printer_test
+
     if timeout <= 0:
         raise ConfigError("--timeout must be a positive number")
     cfg = load_config(_resolve_config_path(config_path))
@@ -498,9 +455,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.subcommand == "run":
             prov_choice: ProviderChoice = args.provider
             return _cmd_run(args.config, prov_choice)
-        if args.subcommand == "session-start":
-            ss_prov: ProviderChoice = args.provider
-            return _cmd_session_start(args.config, ss_prov)
         if args.subcommand == "guide":
             scope: ScopeKind = args.scope
             return _cmd_guide(
@@ -524,14 +478,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_test_live(args.config, live_prov, args.timeout)
         if args.subcommand == "history":
             return _cmd_history(args.config, args.limit, args.fired_only)
-        if args.subcommand == "ui":
-            raw_ui_cfg = args.config or os.environ.get("REPORT_HOOK_CONFIG") or "report-hook.toml"
-            return serve_ui(
-                Path(raw_ui_cfg),
-                host=args.host,
-                port=args.port,
-                open_browser=not args.no_open,
-            )
     except ConfigError as exc:
         print(f"Config error: {exc}", file=sys.stderr)
         return 2

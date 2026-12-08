@@ -27,6 +27,7 @@ from bots.github_pr.outputs import (
     expand_env_vars,
     extract_env_var_names,
     filter_safe_child_env,
+    signal_process_group,
     write_stdin_safely,
 )
 from bots.github_pr.state import PRStateStore
@@ -119,24 +120,6 @@ def _extract_unlinked_check_event(
         check_run_id=check_id,
         check_suite_id=suite_id,
     )
-
-
-def _signal_process_group(proc: asyncio.subprocess.Process, sig: int) -> None:
-    try:
-        if hasattr(os, "killpg") and proc.pid is not None:
-            os.killpg(proc.pid, sig)
-        elif sig == signal.SIGKILL:
-            proc.kill()
-        else:
-            proc.terminate()
-    except OSError:
-        try:
-            if sig == signal.SIGKILL:
-                proc.kill()
-            else:
-                proc.terminate()
-        except OSError:
-            pass
 
 
 def event_passes_global_policy(config: GitHubPRBotConfig, event: PullRequestEvent) -> bool:
@@ -453,16 +436,6 @@ class GitHubPRBot:
             return True
         return False
 
-    def _has_seen_delivery(self, delivery_id: str) -> bool:
-        if self._check_seen_in_memory(delivery_id):
-            return True
-        limit = self.config.dedup_cache_size
-        if limit <= 0 or not delivery_id:
-            return False
-        if self.state_store is not None and self.state_store.has_seen_delivery(delivery_id):
-            return True
-        return False
-
     def _remember_deliveries_in_memory(self, delivery_keys: list[str]) -> None:
         limit = self.config.dedup_cache_size
         if limit <= 0:
@@ -474,16 +447,6 @@ class GitHubPRBot:
             self._seen_deliveries.move_to_end(dk)
             while len(self._seen_deliveries) > limit:
                 self._seen_deliveries.popitem(last=False)
-
-    def _record_delivery_seen(self, delivery_id: str) -> None:
-        limit = self.config.dedup_cache_size
-        if limit <= 0 or not delivery_id:
-            return
-        # Persist to SQLite FIRST so if disk persistence fails (returning 500),
-        # in-memory dedup is NOT poisoned and GitHub's redelivery will be processed.
-        if self.state_store is not None:
-            self.state_store.mark_delivery_seen(delivery_id)
-        self._remember_deliveries_in_memory([delivery_id])
 
     def _build_execution_context(
         self, rule: RuleConfig, event: PullRequestEvent
@@ -683,7 +646,7 @@ class GitHubPRBot:
                             timeout=5.0,
                         )
                     except TimeoutError:
-                        _signal_process_group(proc, signal.SIGKILL)
+                        signal_process_group(proc, signal.SIGKILL)
                         for t in (stdin_task, out_task, err_task):
                             if not t.done():
                                 t.cancel()
@@ -693,13 +656,13 @@ class GitHubPRBot:
                     returncode = proc.returncode
                 except TimeoutError:
                     timed_out = True
-                    _signal_process_group(proc, signal.SIGTERM)
+                    signal_process_group(proc, signal.SIGTERM)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=kill_grace)
                     except TimeoutError:
                         pass
                     # Always SIGKILL the entire process group after grace to eliminate surviving grandchildren.
-                    _signal_process_group(proc, signal.SIGKILL)
+                    signal_process_group(proc, signal.SIGKILL)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=min(kill_grace, 5.0))
                     except TimeoutError:
@@ -718,12 +681,12 @@ class GitHubPRBot:
                     stderr_text = err_buf.to_text()
                     returncode = proc.returncode
                 except asyncio.CancelledError:
-                    _signal_process_group(proc, signal.SIGTERM)
+                    signal_process_group(proc, signal.SIGTERM)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=kill_grace)
                     except TimeoutError:
                         pass
-                    _signal_process_group(proc, signal.SIGKILL)
+                    signal_process_group(proc, signal.SIGKILL)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=2.0)
                     except TimeoutError:

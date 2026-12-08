@@ -45,14 +45,6 @@ ACTIVE_DELEGATION_STATUSES: frozenset[DelegationStatus] = frozenset(
     }
 )
 
-SETTLED_DELEGATION_STATUSES: frozenset[DelegationStatus] = frozenset(
-    {
-        DelegationStatus.DONE,
-        DelegationStatus.FAILED,
-        DelegationStatus.CANCELLED,
-    }
-)
-
 
 class QuestionStatus(StrEnum):
     OPEN = "OPEN"
@@ -103,7 +95,6 @@ class EventType(StrEnum):
     QUESTION_ANSWERED = "question_answered"
     MERGE_JOB_CREATED = "merge_job_created"
     MERGE_JOB_UPDATED = "merge_job_updated"
-    ERROR = "error"
 
 
 # ---------------------------------------------------------------------------

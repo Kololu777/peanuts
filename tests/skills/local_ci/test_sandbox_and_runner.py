@@ -19,7 +19,6 @@ from skills.local_ci.runner import ExecOutcome, LocalCIRunError, run_ci
 from skills.local_ci.sandbox import (
     PreparedCommand,
     SandboxError,
-    _safe_extract_tar_bytes,
     build_docker_command,
     build_vm_command,
     copy_clean_working_tree,
@@ -250,26 +249,6 @@ def test_copy_clean_working_tree_excludes_secrets_and_blocks_escaping_symlinks(t
     (src / "sneaky.txt").symlink_to(src / ".env")
     with pytest.raises(SandboxError, match="sensitive/excluded"):
         copy_clean_working_tree(src, tmp_path / "clean3")
-
-
-def test_safe_extract_tar_blocks_path_traversal_and_hardlink_escape(tmp_path: Path) -> None:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tf:
-        info = tarfile.TarInfo(name="../evil.txt")
-        data = b"pwned"
-        info.size = len(data)
-        tf.addfile(info, io.BytesIO(data))
-    with pytest.raises(SandboxError, match="traversal"):
-        _safe_extract_tar_bytes(buf.getvalue(), tmp_path / "out")
-
-    buf2 = io.BytesIO()
-    with tarfile.open(fileobj=buf2, mode="w") as tf:
-        info2 = tarfile.TarInfo(name="sub/hardlink.txt")
-        info2.type = tarfile.LNKTYPE
-        info2.linkname = "../../outside.txt"
-        tf.addfile(info2)
-    with pytest.raises(SandboxError, match="hardlink escape"):
-        _safe_extract_tar_bytes(buf2.getvalue(), tmp_path / "out2")
 
 
 def test_run_ci_snapshot_dag_skip_sha_verification_and_github_reporting(tmp_path: Path) -> None:

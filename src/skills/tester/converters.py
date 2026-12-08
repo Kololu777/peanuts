@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from skills._common.text_sanitize import redact_secrets
+
 from .models import (
     ConverterError,
     CoverageReport,
@@ -29,17 +31,6 @@ _MAX_FAILURE_DETAIL_CHARS = 1200
 # Benign external DTD headers like `<!DOCTYPE coverage SYSTEM "...">` (never fetched by ElementTree) remain compatible.
 _FORBIDDEN_ENTITY_RE = re.compile(r"<!\s*ENTITY\b", re.IGNORECASE)
 _FORBIDDEN_INTERNAL_DTD_RE = re.compile(r"<!\s*DOCTYPE\b[^>\[]*\[", re.IGNORECASE)
-
-_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"(?i)(x-access-token:)[^\s@\"']+"), r"\1[REDACTED_TOKEN]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
-)
 
 _PYTEST_TB_LOC_RE = re.compile(r"(?m)^([^\s:]+\.(?:py|ts|tsx|js|jsx|rs)):(\d+):\s*(.*)$")
 _STACK_LOC_RE = re.compile(r"\(?([^\s():]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+)(?::\d+)?\)?")
@@ -90,13 +81,6 @@ class ParsedCoverage:
 
 TestConverterFn = Callable[[str, str, ConverterContext], ParsedTests]
 CoverageConverterFn = Callable[[str, ConverterContext], ParsedCoverage]
-
-
-def redact_secrets(text: str) -> str:
-    redacted = text
-    for pattern, repl in _SECRET_PATTERNS:
-        redacted = pattern.sub(repl, redacted)
-    return redacted
 
 
 def _truncate_detail(text: str) -> str:

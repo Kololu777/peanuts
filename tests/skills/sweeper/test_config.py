@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from skills.sweeper.config import (
-    REPO_CONFIG_NAME,
+    REPO_CONFIG_NAMES,
     is_repo_config_trusted,
     load_config,
     normalize_scopes,
@@ -21,6 +21,8 @@ from skills.sweeper.config import (
     untrust_repo_config,
 )
 from skills.sweeper.models import ConfigError
+
+REPO_CONFIG_NAME = REPO_CONFIG_NAMES[1]
 
 
 def _make_exec(path: Path) -> Path:

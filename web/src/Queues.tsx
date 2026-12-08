@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { Empty, ErrorLine, Status, useAction } from "./ui";
 
-export function QuestionCard({
+function QuestionCard({
   q,
   state,
   refresh,
