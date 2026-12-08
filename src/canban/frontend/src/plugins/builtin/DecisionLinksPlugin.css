@@ -1,0 +1,578 @@
+/* DecisionLinksPlugin — disposable styles (prefix: dlp-).
+   Depends only on the shell's colour tokens; fallbacks keep it usable with the
+   original styles.css as well. */
+
+.dlp-root,
+.dlp-preview {
+  --dlp-border-strong: var(--border-strong, var(--border));
+  --dlp-text-2: var(--text-2, var(--text));
+  --dlp-inset: var(--bg);
+  --dlp-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  --dlp-fast: 0.12s;
+  --dlp-tone: var(--muted);
+}
+.dlp-root {
+  font-size: 16px;
+}
+
+/* Status tones: 提案中 / 合意済み / 見送り */
+.dlp-status-proposed {
+  --dlp-tone: var(--warn);
+}
+.dlp-status-agreed {
+  --dlp-tone: var(--ok);
+}
+.dlp-status-rejected {
+  --dlp-tone: var(--muted);
+}
+
+/* ── Chips ──────────────────────────────────────────────────────────────── */
+.dlp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--dlp-tone) 80%, var(--text));
+  background: color-mix(in srgb, var(--dlp-tone) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dlp-tone) 24%, transparent);
+}
+.dlp-chip.is-zero {
+  opacity: 0.45;
+}
+
+/* ── Board preview ──────────────────────────────────────────────────────── */
+.dlp-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 1px;
+}
+.dlp-preview-open {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+}
+.dlp-preview-open svg {
+  flex-shrink: 0;
+  color: var(--warn);
+}
+.dlp-preview-open span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* ── Section scaffolding ────────────────────────────────────────────────── */
+.dlp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 22px;
+}
+.dlp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dlp-count {
+  font-family: var(--dlp-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dlp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dlp-list:empty {
+  display: none;
+}
+.dlp-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--dlp-border-strong);
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.dlp-add-row {
+  display: flex;
+  gap: 8px;
+}
+.dlp-add-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.dlp-add-row .text-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.dlp-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* Borderless inputs that read as text until hovered / focused */
+.dlp-inline-input {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+  margin: 0 -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-overflow: ellipsis;
+  transition:
+    border-color var(--dlp-fast) ease,
+    background var(--dlp-fast) ease;
+}
+.dlp-inline-input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+.dlp-inline-input:hover {
+  border-color: var(--border);
+}
+.dlp-inline-input:focus,
+.dlp-inline-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--accent);
+  background: var(--dlp-inset);
+}
+
+/* Small buttons */
+.dlp-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    color var(--dlp-fast) ease,
+    background var(--dlp-fast) ease,
+    opacity var(--dlp-fast) ease;
+}
+.dlp-icon-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.dlp-icon-btn.dlp-danger:hover {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+.dlp-icon-btn.is-ok,
+.dlp-copy-btn.is-ok {
+  color: var(--ok);
+}
+.dlp-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--dlp-fast) ease,
+    background var(--dlp-fast) ease;
+}
+.dlp-text-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+@media (hover: hover) {
+  .dlp-reveal {
+    opacity: 0;
+  }
+  .dlp-decision:hover .dlp-reveal,
+  .dlp-snippet:hover .dlp-reveal,
+  .dlp-reveal:focus-visible {
+    opacity: 1;
+  }
+}
+
+/* ── Decision records ───────────────────────────────────────────────────── */
+.dlp-decision {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 12px 17px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+  transition: border-color var(--dlp-fast) ease;
+}
+.dlp-decision::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--dlp-tone);
+  transition: background 0.2s ease;
+}
+.dlp-decision:hover {
+  border-color: var(--dlp-border-strong);
+}
+.dlp-decision-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dlp-decision-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.dlp-decision.dlp-status-rejected .dlp-decision-title:not(:focus) {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--dlp-border-strong);
+}
+.dlp-decision-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dlp-date {
+  font-family: var(--dlp-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.dlp-status-switch {
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--dlp-inset);
+}
+.dlp-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dlp-fast) ease,
+    background var(--dlp-fast) ease,
+    border-color var(--dlp-fast) ease;
+}
+.dlp-status-btn:hover:not(.is-active) {
+  color: var(--text);
+}
+.dlp-status-btn.is-active {
+  color: color-mix(in srgb, var(--dlp-tone) 82%, var(--text));
+  background: color-mix(in srgb, var(--dlp-tone) 13%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--dlp-tone) 32%, transparent);
+  cursor: default;
+}
+
+.dlp-rationale {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--dlp-inset);
+  color: var(--dlp-text-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  transition:
+    border-color var(--dlp-fast) ease,
+    box-shadow var(--dlp-fast) ease;
+}
+.dlp-rationale::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+.dlp-rationale:focus,
+.dlp-rationale:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* ── Link bookmarks ─────────────────────────────────────────────────────── */
+.dlp-link-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 8px;
+}
+.dlp-link {
+  --dlp-kind: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 10px 10px 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  transition:
+    border-color var(--dlp-fast) ease,
+    background var(--dlp-fast) ease;
+}
+.dlp-link:hover {
+  border-color: var(--dlp-border-strong);
+}
+.dlp-kind-pr {
+  --dlp-kind: #a371f7;
+}
+.dlp-kind-issue {
+  --dlp-kind: var(--ok);
+}
+.dlp-kind-repo {
+  --dlp-kind: var(--info, #38bdf8);
+}
+.dlp-kind-design {
+  --dlp-kind: #e0679f;
+}
+.dlp-kind-doc {
+  --dlp-kind: var(--accent);
+}
+.dlp-link-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  color: color-mix(in srgb, var(--dlp-kind) 85%, var(--text));
+  background: color-mix(in srgb, var(--dlp-kind) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dlp-kind) 22%, transparent);
+}
+.dlp-link-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dlp-link-title {
+  font-size: 13px;
+  font-weight: 550;
+}
+.dlp-link-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dlp-domain {
+  flex-shrink: 0;
+  max-width: 55%;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  color: var(--dlp-text-2);
+  font-family: var(--dlp-mono);
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dlp-kind-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--dlp-kind) 85%, var(--text));
+  white-space: nowrap;
+}
+.dlp-path {
+  min-width: 0;
+  font-family: var(--dlp-mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+.dlp-invalid {
+  color: var(--danger);
+  opacity: 1;
+}
+.dlp-link-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+@media (hover: hover) {
+  .dlp-link-actions .dlp-icon-btn {
+    opacity: 0;
+  }
+  .dlp-link:hover .dlp-icon-btn,
+  .dlp-link:focus-within .dlp-icon-btn,
+  .dlp-link-actions .dlp-icon-btn.is-ok {
+    opacity: 1;
+  }
+}
+.dlp-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-left: 4px;
+  padding: 0 9px;
+  border: 1px solid var(--dlp-border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background var(--dlp-fast) ease,
+    border-color var(--dlp-fast) ease;
+}
+.dlp-open-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+/* ── Snippets ───────────────────────────────────────────────────────────── */
+.dlp-snippet {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--dlp-inset);
+  overflow: hidden;
+  transition: border-color var(--dlp-fast) ease;
+}
+.dlp-snippet:hover,
+.dlp-snippet:focus-within {
+  border-color: var(--dlp-border-strong);
+}
+.dlp-snippet-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 5px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+.dlp-snippet-label {
+  flex: 1;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--dlp-text-2);
+}
+.dlp-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  border: 1px solid var(--dlp-border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--dlp-fast) ease,
+    color var(--dlp-fast) ease,
+    opacity var(--dlp-fast) ease;
+}
+.dlp-copy-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.dlp-copy-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.dlp-snippet-text {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--dlp-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+}
+.dlp-snippet-text::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+.dlp-snippet-text:focus,
+.dlp-snippet-text:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (max-width: 520px) {
+  .dlp-link {
+    flex-wrap: wrap;
+  }
+  .dlp-link-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

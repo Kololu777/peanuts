@@ -20,6 +20,8 @@ dependencies = [
 ]
 
 [project.scripts]
+canban = "canban.backend.cli:main"
+peanuts-canban = "canban.backend.cli:main"
 peanuts = "peanuts1.cli:main"
 peanuts1 = "peanuts1.cli:main"
 peanuts2 = "peanuts2.cli:main"
@@ -57,10 +59,10 @@ docs = [
 ]
 
 [tool.hatch.build]
-artifacts = ["src/peanuts1/_web/**", "src/peanuts2/_web/**"]
+artifacts = ["src/peanuts1/_web/**", "src/peanuts2/_web/**", "src/canban/frontend/dist/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/hooks", "src/skills"]
+packages = ["src/peanuts1", "src/peanuts2", "src/bots", "src/hooks", "src/skills", "src/canban"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

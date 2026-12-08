@@ -13,5 +13,6 @@ states/
 dev-config/
 site/
 web/node_modules/
+src/canban/frontend/node_modules/
 src/peanuts1/_web/
 src/peanuts2/_web/

@@ -1,0 +1,870 @@
+/* ══════════════════════════════════════════════════════════════════════════
+ * CodeDiffPlugin — standalone styles. Every selector is prefixed `cdp-`.
+ * Delete this file together with CodeDiffPlugin.tsx; nothing else depends on it.
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Themes ─────────────────────────────────────────────────────────────── */
+
+.cdp-root,
+.cdp-root[data-cdp-theme="github-dark"] {
+  color-scheme: dark;
+  --cdp-bg: #0d1117;
+  --cdp-surface: #161b22;
+  --cdp-surface-2: #21262d;
+  --cdp-border: #30363d;
+  --cdp-fg: #e6edf3;
+  --cdp-muted: #8b949e;
+  --cdp-gutter: #6e7681;
+  --cdp-accent: #58a6ff;
+  --cdp-kw: #ff7b72;
+  --cdp-str: #a5d6ff;
+  --cdp-com: #8b949e;
+  --cdp-num: #79c0ff;
+  --cdp-fn: #d2a8ff;
+  --cdp-type: #ffa657;
+  --cdp-attr: #7ee787;
+  --cdp-lit: #79c0ff;
+  --cdp-op: #ff7b72;
+  --cdp-var: #ffa657;
+  --cdp-punct: #c9d1d9;
+  --cdp-add: #3fb950;
+  --cdp-del: #f85149;
+  --cdp-add-bg: rgba(46, 160, 67, 0.15);
+  --cdp-del-bg: rgba(248, 81, 73, 0.13);
+  --cdp-add-em: rgba(46, 160, 67, 0.42);
+  --cdp-del-em: rgba(248, 81, 73, 0.42);
+  --cdp-hunk-bg: rgba(56, 139, 253, 0.1);
+  --cdp-hunk-fg: #79c0ff;
+  --cdp-void: rgba(110, 118, 129, 0.09);
+  --cdp-selection: rgba(56, 139, 253, 0.35);
+}
+
+.cdp-root[data-cdp-theme="tokyo-night"] {
+  color-scheme: dark;
+  --cdp-bg: #1a1b26;
+  --cdp-surface: #16161e;
+  --cdp-surface-2: #24283b;
+  --cdp-border: #292e42;
+  --cdp-fg: #c0caf5;
+  --cdp-muted: #787c99;
+  --cdp-gutter: #3b4261;
+  --cdp-accent: #7aa2f7;
+  --cdp-kw: #bb9af7;
+  --cdp-str: #9ece6a;
+  --cdp-com: #565f89;
+  --cdp-num: #ff9e64;
+  --cdp-fn: #7aa2f7;
+  --cdp-type: #2ac3de;
+  --cdp-attr: #e0af68;
+  --cdp-lit: #ff9e64;
+  --cdp-op: #89ddff;
+  --cdp-var: #f7768e;
+  --cdp-punct: #9aa5ce;
+  --cdp-add: #9ece6a;
+  --cdp-del: #f7768e;
+  --cdp-add-bg: rgba(158, 206, 106, 0.11);
+  --cdp-del-bg: rgba(247, 118, 142, 0.11);
+  --cdp-add-em: rgba(158, 206, 106, 0.3);
+  --cdp-del-em: rgba(247, 118, 142, 0.32);
+  --cdp-hunk-bg: rgba(122, 162, 247, 0.09);
+  --cdp-hunk-fg: #7aa2f7;
+  --cdp-void: rgba(86, 95, 137, 0.1);
+  --cdp-selection: rgba(81, 92, 126, 0.55);
+}
+
+.cdp-root[data-cdp-theme="catppuccin-mocha"] {
+  color-scheme: dark;
+  --cdp-bg: #1e1e2e;
+  --cdp-surface: #181825;
+  --cdp-surface-2: #313244;
+  --cdp-border: #313244;
+  --cdp-fg: #cdd6f4;
+  --cdp-muted: #a6adc8;
+  --cdp-gutter: #585b70;
+  --cdp-accent: #b4befe;
+  --cdp-kw: #cba6f7;
+  --cdp-str: #a6e3a1;
+  --cdp-com: #7f849c;
+  --cdp-num: #fab387;
+  --cdp-fn: #89b4fa;
+  --cdp-type: #f9e2af;
+  --cdp-attr: #f5c2e7;
+  --cdp-lit: #fab387;
+  --cdp-op: #89dceb;
+  --cdp-var: #eba0ac;
+  --cdp-punct: #9399b2;
+  --cdp-add: #a6e3a1;
+  --cdp-del: #f38ba8;
+  --cdp-add-bg: rgba(166, 227, 161, 0.1);
+  --cdp-del-bg: rgba(243, 139, 168, 0.1);
+  --cdp-add-em: rgba(166, 227, 161, 0.28);
+  --cdp-del-em: rgba(243, 139, 168, 0.3);
+  --cdp-hunk-bg: rgba(137, 180, 250, 0.08);
+  --cdp-hunk-fg: #89b4fa;
+  --cdp-void: rgba(108, 112, 134, 0.1);
+  --cdp-selection: rgba(147, 153, 178, 0.3);
+}
+
+.cdp-root[data-cdp-theme="paper-light"] {
+  color-scheme: light;
+  --cdp-bg: #faf8f3;
+  --cdp-surface: #f3f0e8;
+  --cdp-surface-2: #e9e5da;
+  --cdp-border: #ddd8ca;
+  --cdp-fg: #2b2a27;
+  --cdp-muted: #77736a;
+  --cdp-gutter: #a39e90;
+  --cdp-accent: #2a5db0;
+  --cdp-kw: #8f3f9e;
+  --cdp-str: #2f7d4f;
+  --cdp-com: #8a8474;
+  --cdp-num: #b5591c;
+  --cdp-fn: #2a5db0;
+  --cdp-type: #0e7c86;
+  --cdp-attr: #946200;
+  --cdp-lit: #b5591c;
+  --cdp-op: #5c6570;
+  --cdp-var: #a13d4b;
+  --cdp-punct: #6b675e;
+  --cdp-add: #1a7f37;
+  --cdp-del: #cf222e;
+  --cdp-add-bg: rgba(46, 160, 67, 0.13);
+  --cdp-del-bg: rgba(255, 80, 70, 0.11);
+  --cdp-add-em: rgba(46, 160, 67, 0.32);
+  --cdp-del-em: rgba(255, 80, 70, 0.3);
+  --cdp-hunk-bg: rgba(42, 93, 176, 0.07);
+  --cdp-hunk-fg: #2a5db0;
+  --cdp-void: rgba(119, 115, 106, 0.08);
+  --cdp-selection: rgba(42, 93, 176, 0.2);
+}
+
+/* ── Shell ──────────────────────────────────────────────────────────────── */
+
+.cdp-root {
+  --cdp-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Consolas, monospace;
+  --cdp-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cdp-root *,
+.cdp-root *::before,
+.cdp-root *::after {
+  box-sizing: border-box;
+}
+
+.cdp-frame {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cdp-fg);
+  background: var(--cdp-bg);
+  border: 1px solid var(--cdp-border);
+  border-radius: var(--cdp-radius);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 8px 24px -12px rgba(0, 0, 0, 0.45);
+}
+
+.cdp-root ::selection {
+  background: var(--cdp-selection);
+}
+
+/* ── File bar ───────────────────────────────────────────────────────────── */
+
+.cdp-filebar,
+.cdp-viewbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--cdp-surface);
+  border-bottom: 1px solid var(--cdp-border);
+}
+
+.cdp-filebar {
+  padding: 8px 10px;
+}
+
+.cdp-viewbar {
+  padding: 5px 10px;
+  min-height: 36px;
+}
+
+.cdp-viewbar-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cdp-muted);
+}
+
+.cdp-spacer {
+  flex: 1 1 auto;
+}
+
+.cdp-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+/* language badge (a native <select> dressed as a pill) */
+.cdp-lang {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cdp-fg);
+  background: var(--cdp-surface-2);
+  border: 1px solid var(--cdp-border);
+  border-radius: 999px;
+  transition: border-color 120ms ease;
+}
+
+.cdp-lang:hover,
+.cdp-lang:focus-within {
+  border-color: var(--cdp-accent);
+}
+
+.cdp-lang select {
+  appearance: none;
+  max-width: 22ch;
+  height: 22px;
+  padding: 0 14px 0 0;
+  font: inherit;
+  color: inherit;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  outline: 0;
+}
+
+.cdp-lang option {
+  color: var(--cdp-fg);
+  background: var(--cdp-surface);
+}
+
+.cdp-lang::after {
+  content: "";
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -4px;
+  border-right: 1.5px solid var(--cdp-muted);
+  border-bottom: 1.5px solid var(--cdp-muted);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+/* editable path */
+.cdp-path {
+  flex: 1 1 14ch;
+  min-width: 10ch;
+  height: 26px;
+  padding: 0 8px;
+  font-family: var(--cdp-mono);
+  font-size: 12.5px;
+  color: var(--cdp-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  outline: 0;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.cdp-path::placeholder {
+  color: var(--cdp-gutter);
+}
+
+.cdp-path:hover {
+  background: var(--cdp-surface-2);
+}
+
+.cdp-path:focus {
+  background: var(--cdp-bg);
+  border-color: var(--cdp-accent);
+}
+
+/* +N −M pill */
+.cdp-stats {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  font-family: var(--cdp-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--cdp-surface-2, var(--surface-2, rgba(127, 127, 127, 0.12)));
+  border: 1px solid var(--cdp-border, var(--border, rgba(127, 127, 127, 0.25)));
+  border-radius: 999px;
+}
+
+.cdp-stats-add {
+  color: var(--cdp-add, var(--ok, #3fb950));
+}
+
+.cdp-stats-del {
+  color: var(--cdp-del, var(--danger, #f85149));
+}
+
+.cdp-stats-bar {
+  display: inline-flex;
+  gap: 1.5px;
+}
+
+.cdp-stats-bar i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--cdp-gutter, var(--muted, #8b949e));
+  opacity: 0.35;
+}
+
+.cdp-stats-bar i.cdp-bar-add {
+  background: var(--cdp-add, var(--ok, #3fb950));
+  opacity: 1;
+}
+
+.cdp-stats-bar i.cdp-bar-del {
+  background: var(--cdp-del, var(--danger, #f85149));
+  opacity: 1;
+}
+
+/* buttons */
+.cdp-btn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--cdp-fg);
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--cdp-surface-2);
+  border: 1px solid var(--cdp-border);
+  border-radius: 6px;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease,
+    transform 80ms ease;
+}
+
+.cdp-btn:hover:not(:disabled) {
+  border-color: var(--cdp-muted);
+}
+
+.cdp-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.cdp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cdp-btn.cdp-is-copied {
+  color: var(--cdp-add);
+  border-color: var(--cdp-add);
+}
+
+/* segmented control */
+.cdp-seg {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  background: var(--cdp-bg);
+  border: 1px solid var(--cdp-border);
+  border-radius: 7px;
+}
+
+.cdp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--cdp-muted);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.cdp-seg-btn:hover {
+  color: var(--cdp-fg);
+}
+
+.cdp-seg-btn.cdp-is-active {
+  color: var(--cdp-fg);
+  background: var(--cdp-surface-2);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* theme swatches */
+.cdp-themes {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.cdp-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  cursor: pointer;
+  border: 1px solid var(--cdp-border);
+  border-radius: 50%;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  transition:
+    transform 120ms ease,
+    outline-color 120ms ease;
+}
+
+.cdp-swatch:hover {
+  transform: scale(1.15);
+}
+
+.cdp-swatch.cdp-is-active {
+  outline-color: var(--cdp-accent);
+}
+
+.cdp-btn:focus-visible,
+.cdp-seg-btn:focus-visible,
+.cdp-swatch:focus-visible,
+.cdp-lang select:focus-visible {
+  outline: 2px solid var(--cdp-accent);
+  outline-offset: 2px;
+}
+
+/* ── Code surface ───────────────────────────────────────────────────────── */
+
+.cdp-scroll {
+  --cdp-ln-w: 3ch;
+  max-height: min(74vh, 840px);
+  overflow: auto;
+  font-family: var(--cdp-mono);
+  font-size: 15.5px;
+  font-variant-ligatures: none;
+  line-height: 26px;
+  tab-size: 4;
+  background: var(--cdp-bg);
+  scrollbar-width: thin;
+  scrollbar-color: var(--cdp-border) transparent;
+}
+
+.cdp-lines {
+  display: inline-block;
+  min-width: 100%;
+  padding: 10px 0;
+  vertical-align: top;
+}
+
+.cdp-split .cdp-lines {
+  display: block;
+}
+
+.cdp-row {
+  display: flex;
+  min-height: 26px;
+}
+
+/* Tinted rows set --cdp-tint; the sticky gutter repaints it over an opaque base. */
+.cdp-row.cdp-add,
+.cdp-half.cdp-add {
+  --cdp-tint: var(--cdp-add-bg);
+  --cdp-edge: var(--cdp-add);
+  --cdp-em-bg: var(--cdp-add-em);
+}
+
+.cdp-row.cdp-del,
+.cdp-half.cdp-del {
+  --cdp-tint: var(--cdp-del-bg);
+  --cdp-edge: var(--cdp-del);
+  --cdp-em-bg: var(--cdp-del-em);
+}
+
+.cdp-row.cdp-hunk {
+  --cdp-tint: var(--cdp-hunk-bg);
+}
+
+.cdp-row.cdp-add,
+.cdp-row.cdp-del,
+.cdp-row.cdp-hunk,
+.cdp-half.cdp-add,
+.cdp-half.cdp-del {
+  background: var(--cdp-tint);
+}
+
+.cdp-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  gap: 10px;
+  width: calc(var(--cdp-ln-w) + 22px);
+  padding: 0 10px 0 12px;
+  color: var(--cdp-gutter);
+  text-align: right;
+  user-select: none;
+  background:
+    linear-gradient(var(--cdp-tint, transparent), var(--cdp-tint, transparent)),
+    var(--cdp-bg);
+  box-shadow: inset 2px 0 0 var(--cdp-edge, transparent);
+}
+
+.cdp-gutter-2 {
+  width: calc(var(--cdp-ln-w) * 2 + 32px);
+}
+
+.cdp-ln {
+  flex: none;
+  width: var(--cdp-ln-w);
+  font-variant-numeric: tabular-nums;
+}
+
+.cdp-ln::before {
+  content: attr(data-n);
+}
+
+.cdp-add .cdp-ln,
+.cdp-del .cdp-ln {
+  color: var(--cdp-edge);
+  opacity: 0.8;
+}
+
+.cdp-sign {
+  flex: none;
+  width: 2ch;
+  color: var(--cdp-edge, transparent);
+  text-align: center;
+  user-select: none;
+}
+
+.cdp-add > .cdp-sign::before {
+  content: "+";
+}
+
+.cdp-del > .cdp-sign::before {
+  content: "\2212";
+}
+
+.cdp-code {
+  flex: 1 0 auto;
+  padding-right: 20px;
+  white-space: pre;
+  color: var(--cdp-fg);
+}
+
+.cdp-gutter + .cdp-code {
+  padding-left: 12px;
+}
+
+.cdp-em {
+  padding: 1.5px 0;
+  color: inherit;
+  background: var(--cdp-em-bg, transparent);
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* hunk + meta rows */
+.cdp-row.cdp-hunk {
+  margin: 4px 0;
+  box-shadow:
+    inset 0 1px 0 var(--cdp-border),
+    inset 0 -1px 0 var(--cdp-border);
+}
+
+.cdp-row.cdp-hunk:first-child {
+  margin-top: 0;
+}
+
+.cdp-row.cdp-hunk .cdp-gutter::after {
+  content: "\22EF";
+  margin-left: auto;
+  color: var(--cdp-hunk-fg);
+  opacity: 0.7;
+}
+
+.cdp-row.cdp-hunk .cdp-code {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.cdp-hunk-range {
+  font-weight: 600;
+  color: var(--cdp-hunk-fg);
+}
+
+.cdp-hunk-ctx {
+  margin-left: 1.5ch;
+  opacity: 0.75;
+}
+
+.cdp-row.cdp-meta .cdp-code {
+  font-style: italic;
+  color: var(--cdp-com);
+}
+
+/* split layout */
+.cdp-half {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cdp-half + .cdp-half {
+  border-left: 1px solid var(--cdp-border);
+}
+
+.cdp-half.cdp-void {
+  background: repeating-linear-gradient(-45deg, var(--cdp-void) 0 4px, transparent 4px 8px);
+}
+
+.cdp-split .cdp-gutter {
+  position: static;
+}
+
+.cdp-split .cdp-code {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-right: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── Syntax tokens ──────────────────────────────────────────────────────── */
+
+.cdp-t-kw {
+  color: var(--cdp-kw);
+}
+
+.cdp-t-type {
+  color: var(--cdp-type);
+}
+
+.cdp-t-str {
+  color: var(--cdp-str);
+}
+
+.cdp-t-com {
+  font-style: italic;
+  color: var(--cdp-com);
+}
+
+.cdp-t-num {
+  color: var(--cdp-num);
+}
+
+.cdp-t-fn {
+  color: var(--cdp-fn);
+}
+
+.cdp-t-attr {
+  color: var(--cdp-attr);
+}
+
+.cdp-t-lit {
+  color: var(--cdp-lit);
+}
+
+.cdp-t-op {
+  color: var(--cdp-op);
+}
+
+.cdp-t-var {
+  color: var(--cdp-var);
+}
+
+.cdp-t-punct {
+  color: var(--cdp-punct);
+}
+
+/* ── Editors, notes, empty state ────────────────────────────────────────── */
+
+.cdp-editors {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.cdp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cdp-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cdp-muted);
+}
+
+.cdp-textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px 12px;
+  font-family: var(--cdp-mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  tab-size: 4;
+  color: var(--cdp-fg);
+  white-space: pre;
+  resize: vertical;
+  background: var(--cdp-surface);
+  border: 1px solid var(--cdp-border);
+  border-radius: 8px;
+  outline: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cdp-border) transparent;
+  transition: border-color 120ms ease;
+}
+
+.cdp-textarea::placeholder {
+  color: var(--cdp-gutter);
+}
+
+.cdp-textarea:focus {
+  border-color: var(--cdp-accent);
+}
+
+/* Review notes sit outside the themed frame, so they follow the host app's palette. */
+.cdp-notes .cdp-field-label {
+  color: var(--muted, #8b9bb4);
+}
+
+.cdp-textarea-prose {
+  min-height: 84px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text, inherit);
+  white-space: pre-wrap;
+  background: var(--surface, transparent);
+  border-color: var(--border, rgba(127, 127, 127, 0.3));
+}
+
+.cdp-textarea-prose::placeholder {
+  color: var(--muted, #8b9bb4);
+}
+
+.cdp-textarea-prose:focus {
+  border-color: var(--accent, #6366f1);
+}
+
+.cdp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 36px 16px;
+  color: var(--cdp-muted);
+  text-align: center;
+}
+
+.cdp-empty p {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+/* ── Board preview (lives on the host card, so it follows the host palette) ─ */
+
+.cdp-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.cdp-preview-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text, inherit);
+  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-radius: 999px;
+}
+
+.cdp-preview-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted, #8b949e);
+}
+
+.cdp-preview-dir + .cdp-preview-base {
+  margin-left: -6px;
+}
+
+.cdp-preview-base {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.cdp-preview-lines {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted, #8b949e);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cdp-root * {
+    transition: none !important;
+  }
+}

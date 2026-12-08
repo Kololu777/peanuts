@@ -1,0 +1,704 @@
+/* MarkdownPlugin — disposable styles (prefix: mdp-).
+   Depends only on the shell's colour tokens; fallbacks keep it usable with the
+   original styles.css as well. */
+
+.mdp-root,
+.mdp-preview {
+  --mdp-border-strong: var(--border-strong, var(--border));
+  --mdp-text-2: var(--text-2, var(--text));
+  --mdp-inset: var(--bg);
+  --mdp-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  --mdp-fast: 0.12s;
+}
+
+/* ── Tag tones (work in both themes via color-mix with the text colour) ──── */
+.mdp-tone-0 { --mdp-tone: #6e79f6; }
+.mdp-tone-1 { --mdp-tone: #2fb67c; }
+.mdp-tone-2 { --mdp-tone: #e0982b; }
+.mdp-tone-3 { --mdp-tone: #e5645f; }
+.mdp-tone-4 { --mdp-tone: #2ea8d5; }
+.mdp-tone-5 { --mdp-tone: #b46fe0; }
+.mdp-tone-6 { --mdp-tone: #e0679f; }
+.mdp-tone-7 { --mdp-tone: #6fa83a; }
+
+.mdp-tag {
+  --mdp-tone: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  max-width: 100%;
+  padding: 0 4px 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--mdp-tone) 72%, var(--text));
+  background: color-mix(in srgb, var(--mdp-tone) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mdp-tone) 28%, transparent);
+}
+.mdp-tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--mdp-tone);
+  flex-shrink: 0;
+}
+.mdp-tag-sm {
+  height: 18px;
+  padding: 0 6px 0 5px;
+  gap: 4px;
+  font-size: 10.5px;
+  border-radius: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mdp-tag-sm .mdp-tag-dot {
+  width: 5px;
+  height: 5px;
+}
+.mdp-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  transition:
+    opacity var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-tag-remove:hover,
+.mdp-tag-remove:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--mdp-tone) 22%, transparent);
+}
+.mdp-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mdp-tag-input {
+  height: 22px;
+  width: 132px;
+  padding: 0 9px;
+  border: 1px dashed var(--mdp-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  transition:
+    border-color var(--mdp-fast) ease,
+    width 0.18s ease;
+}
+.mdp-tag-input::placeholder {
+  color: var(--muted);
+}
+.mdp-tag-input:focus {
+  outline: none;
+  width: 180px;
+  border-style: solid;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* ── Board preview ──────────────────────────────────────────────────────── */
+.mdp-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 1px;
+}
+.mdp-preview-snippet {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.mdp-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.mdp-preview-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  margin-right: 2px;
+  color: var(--muted);
+}
+.mdp-preview-track {
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 11%, transparent);
+  overflow: hidden;
+}
+.mdp-preview-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.mdp-preview-count {
+  font-family: var(--mdp-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.mdp-preview-progress.is-complete {
+  color: var(--ok);
+}
+.mdp-preview-progress.is-complete .mdp-preview-fill {
+  background: var(--ok);
+}
+.mdp-preview-more {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* ── Section head & Edit / Preview toggle ───────────────────────────────── */
+.mdp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+}
+.mdp-toggle {
+  display: inline-flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--mdp-inset);
+}
+.mdp-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    color var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-toggle-btn:hover {
+  color: var(--text);
+}
+.mdp-toggle-btn.is-active {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--mdp-border-strong);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+/* ── Body: editor / rendered ────────────────────────────────────────────── */
+.mdp-body {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--mdp-inset);
+  overflow: hidden;
+  transition:
+    border-color var(--mdp-fast) ease,
+    box-shadow var(--mdp-fast) ease;
+}
+.mdp-body-edit:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.mdp-body-preview {
+  background: transparent;
+}
+.mdp-editor {
+  display: block;
+  width: 100%;
+  min-height: 320px;
+  padding: 20px 22px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mdp-mono);
+  font-size: 16px;
+  line-height: 1.75;
+  tab-size: 2;
+  resize: vertical;
+}
+.mdp-editor:focus,
+.mdp-editor:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.mdp-editor::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+.mdp-rendered {
+  padding: 24px 28px;
+  min-height: 220px;
+}
+.mdp-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 200px;
+  padding: 24px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14.5px;
+  cursor: text;
+  transition:
+    color var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-empty:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+.mdp-body-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mdp-body-stats {
+  font-family: var(--mdp-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── Rendered Markdown typography (Linear Document scale) ───────────────── */
+.mdp-md {
+  font-size: 17.5px;
+  line-height: 1.82;
+  color: var(--mdp-text-2);
+  overflow-wrap: anywhere;
+}
+.mdp-md > :first-child {
+  margin-top: 0;
+}
+.mdp-md > :last-child {
+  margin-bottom: 0;
+}
+.mdp-p {
+  margin: 0 0 16px;
+  white-space: pre-line;
+}
+.mdp-h {
+  margin: 28px 0 12px;
+  color: var(--text);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+.mdp-h1 {
+  font-size: 29px;
+  letter-spacing: -0.025em;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.mdp-h2 {
+  font-size: 23px;
+}
+.mdp-h3 {
+  font-size: 19.5px;
+}
+.mdp-h4,
+.mdp-h5,
+.mdp-h6 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.mdp-md strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.mdp-md del {
+  color: var(--muted);
+}
+.mdp-link {
+  color: var(--accent-hover, var(--accent));
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  transition: text-decoration-color var(--mdp-fast) ease;
+}
+.mdp-link:hover {
+  text-decoration-color: currentColor;
+}
+.mdp-code-inline {
+  font-family: var(--mdp-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border: 1px solid var(--border);
+  white-space: break-spaces;
+}
+
+.mdp-list {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+.mdp-li {
+  margin: 2px 0;
+  padding-left: 2px;
+}
+.mdp-li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.mdp-li > .mdp-p,
+.mdp-task-body > .mdp-p {
+  margin: 0;
+}
+.mdp-li > .mdp-p + .mdp-p,
+.mdp-task-body > .mdp-p + .mdp-p {
+  margin-top: 8px;
+}
+.mdp-li .mdp-list {
+  margin: 2px 0 2px;
+}
+.mdp-li-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: -20px;
+  list-style: none;
+}
+.mdp-task-body {
+  flex: 1;
+  min-width: 0;
+}
+.mdp-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 4.5px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--mdp-border-strong);
+  border-radius: 4px;
+  color: var(--accent-contrast, #fff);
+}
+.mdp-li-task.is-done > .mdp-task-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.mdp-li-task.is-done > .mdp-task-body {
+  color: var(--muted);
+}
+
+.mdp-quote {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--mdp-border-strong);
+  color: var(--muted);
+}
+.mdp-quote > :last-child {
+  margin-bottom: 0;
+}
+.mdp-hr {
+  height: 1px;
+  margin: 18px 0;
+  border: none;
+  background: var(--border);
+}
+
+.mdp-codeblock {
+  margin: 0 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--mdp-inset);
+  overflow: hidden;
+}
+.mdp-codeblock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+.mdp-codeblock-lang {
+  font-family: var(--mdp-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mdp-codeblock-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--mdp-fast) ease,
+    color var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-codeblock:hover .mdp-codeblock-copy,
+.mdp-codeblock-copy:focus-visible {
+  opacity: 1;
+}
+.mdp-codeblock-copy:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.mdp-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--mdp-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+  tab-size: 2;
+  overflow-wrap: normal;
+}
+.mdp-pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  white-space: pre;
+}
+
+/* ── Checklist ──────────────────────────────────────────────────────────── */
+.mdp-progress-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-family: var(--mdp-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mdp-text-2);
+}
+.mdp-progress-percent {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mdp-progress-label.is-complete,
+.mdp-progress-label.is-complete .mdp-progress-percent {
+  color: var(--ok);
+}
+.mdp-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  overflow: hidden;
+}
+.mdp-progress-fill {
+  height: 100%;
+  min-width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, transparent), var(--accent));
+  transition:
+    width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 0.2s ease;
+}
+.mdp-progress.is-complete .mdp-progress-fill {
+  background: var(--ok);
+}
+
+.mdp-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.mdp-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 5px 6px 5px 8px;
+  margin: 0 -8px;
+  border-radius: 7px;
+  transition: background var(--mdp-fast) ease;
+}
+.mdp-check-row:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.mdp-check-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1.5px solid var(--mdp-border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent-contrast, #fff);
+  cursor: pointer;
+  transition:
+    background var(--mdp-fast) ease,
+    border-color var(--mdp-fast) ease,
+    transform var(--mdp-fast) ease;
+}
+.mdp-check-box:hover {
+  border-color: var(--accent);
+}
+.mdp-check-box:active {
+  transform: scale(0.9);
+}
+.mdp-check-row.is-done .mdp-check-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.mdp-check-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: color var(--mdp-fast) ease;
+}
+.mdp-check-row.is-done .mdp-check-text {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--mdp-border-strong);
+}
+.mdp-check-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--mdp-fast) ease,
+    color var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-check-row:hover .mdp-check-remove,
+.mdp-check-remove:focus-visible {
+  opacity: 1;
+}
+.mdp-check-remove:hover {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.mdp-add-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 6px 0 8px;
+  margin: 0 -8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  transition:
+    border-color var(--mdp-fast) ease,
+    background var(--mdp-fast) ease;
+}
+.mdp-add-row:hover {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+.mdp-add-row:focus-within {
+  border-color: var(--mdp-border-strong);
+  background: var(--mdp-inset);
+}
+.mdp-add-icon {
+  width: 16px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.mdp-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.mdp-add-input:focus,
+.mdp-add-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.mdp-add-input::placeholder {
+  color: var(--muted);
+}
+.mdp-add-btn {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--mdp-border-strong);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mdp-add-btn:hover {
+  background: var(--surface-hover);
+}
+
+@media (hover: none) {
+  .mdp-check-remove,
+  .mdp-codeblock-copy {
+    opacity: 1;
+  }
+}

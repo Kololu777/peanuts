@@ -1,0 +1,895 @@
+/* ==========================================================================
+   CalendarPlugin — self-contained styles (prefix: calp-)
+   Depends only on the host theme variables:
+   --bg --surface --surface-2 --border --text --muted --accent --ok --warn --danger
+   ========================================================================== */
+
+.calp,
+.calp-preview {
+  --calp-tone: var(--muted);
+  --calp-radius: 12px;
+  --calp-radius-sm: 8px;
+  --calp-band: color-mix(in srgb, var(--accent) 16%, transparent);
+  --calp-hover: color-mix(in srgb, var(--text) 8%, transparent);
+  --calp-on-accent: #fff;
+  --calp-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.calp [data-tone="ok"],
+.calp-preview[data-tone="ok"] {
+  --calp-tone: var(--ok);
+}
+.calp [data-tone="accent"],
+.calp-preview[data-tone="accent"] {
+  --calp-tone: var(--accent);
+}
+.calp [data-tone="warn"],
+.calp-preview[data-tone="warn"] {
+  --calp-tone: var(--warn);
+}
+.calp [data-tone="danger"],
+.calp-preview[data-tone="danger"] {
+  --calp-tone: var(--danger);
+}
+
+/* ---------- Layout ------------------------------------------------------- */
+
+.calp {
+  container: calp / inline-size;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.calp *,
+.calp *::before,
+.calp *::after {
+  box-sizing: border-box;
+}
+
+.calp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@container calp (min-width: 640px) {
+  .calp-layout {
+    grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+  }
+}
+
+.calp-side {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.calp-panel {
+  min-width: 0;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--calp-radius);
+}
+
+.calp button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.calp button:disabled {
+  cursor: default;
+}
+
+.calp button:focus-visible,
+.calp-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- Calendar header --------------------------------------------- */
+
+.calp-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.calp-month {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.calp-month-year {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.calp-today-btn {
+  height: 28px;
+  margin-right: 4px;
+  padding: 0 10px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    opacity 0.15s;
+}
+
+.calp-today-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.calp-today-btn:disabled {
+  opacity: 0.4;
+}
+
+.calp-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--calp-radius-sm);
+  color: var(--muted);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.calp-icon-btn:hover {
+  background: var(--calp-hover);
+  color: var(--text);
+}
+
+/* ---------- Mode toggle (segmented, sliding thumb) ----------------------- */
+
+.calp-mode {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.calp-mode::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  background: var(--surface);
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 1px 2px color-mix(in srgb, var(--text) 12%, transparent);
+  transition: transform 0.24s var(--calp-ease);
+}
+
+.calp-mode[data-mode="start"]::before {
+  transform: translateX(100%);
+}
+
+.calp-mode-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 0.15s;
+}
+
+.calp .calp-mode-btn {
+  color: var(--muted);
+}
+
+.calp .calp-mode-btn:hover,
+.calp .calp-mode-btn[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.calp-mode-btn[aria-pressed="true"] svg {
+  color: var(--accent);
+}
+
+.calp-mode-value {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-mode-btn[aria-pressed="true"] .calp-mode-value {
+  color: var(--accent);
+}
+
+/* ---------- Month grid --------------------------------------------------- */
+
+.calp-weekdays,
+.calp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.calp-weekday {
+  padding-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.calp-weekday.is-weekend {
+  opacity: 0.7;
+}
+
+.calp-grid {
+  row-gap: 2px;
+}
+
+.calp-day {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 38px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp .calp-day:focus-visible {
+  outline: none;
+}
+
+/* weekend column tint */
+.calp-day.is-weekend {
+  background: color-mix(in srgb, var(--muted) 7%, transparent);
+}
+.calp-day.is-weekend:nth-child(-n + 7) {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+.calp-day.is-weekend:nth-last-child(-n + 7) {
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
+/* range pill */
+.calp-day::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  right: 0;
+  background: var(--calp-band);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.calp-day[data-band="mid"]::before,
+.calp-day[data-band="from"]::before,
+.calp-day[data-band="to"]::before {
+  opacity: 1;
+}
+
+.calp-day[data-band="from"]::before {
+  left: 50%;
+}
+
+.calp-day[data-band="to"]::before {
+  right: 50%;
+}
+
+.calp-day[data-band="mid"]:nth-child(7n + 1)::before {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+}
+
+.calp-day[data-band="mid"]:nth-child(7n)::before {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+}
+
+.calp-grid.is-previewing .calp-day::before {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* day number disc */
+.calp-day-num {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-size: 12.5px;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s,
+    transform 0.15s var(--calp-ease);
+}
+
+.calp-day.is-outside .calp-day-num {
+  color: var(--muted);
+  opacity: 0.55;
+}
+
+.calp-day:hover .calp-day-num {
+  background: var(--calp-hover);
+}
+
+.calp-day:active .calp-day-num {
+  transform: scale(0.92);
+}
+
+.calp-day:focus-visible .calp-day-num {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* today: ring + dot */
+.calp-day.is-today .calp-day-num {
+  color: var(--accent);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  opacity: 1;
+}
+
+.calp-day.is-today .calp-day-num::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin-left: -1.5px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+/* start: hollow accent disc */
+.calp-day.is-start .calp-day-num {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  opacity: 1;
+}
+
+/* due: solid accent disc (wins when start === due) */
+.calp-day.is-due .calp-day-num {
+  background: var(--accent);
+  color: var(--calp-on-accent);
+  font-weight: 650;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 40%, transparent);
+  opacity: 1;
+}
+
+.calp-day.is-due.is-today .calp-day-num {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3.5px var(--accent);
+}
+
+/* hover preview endpoint */
+.calp-day.is-ghost .calp-day-num {
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ---------- Legend ------------------------------------------------------- */
+
+.calp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.calp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.calp-legend-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.calp-legend-swatch.is-start {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.calp-legend-swatch.is-due {
+  background: var(--accent);
+}
+
+.calp-legend-swatch.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  background: radial-gradient(circle, var(--accent) 0 1.5px, transparent 2px);
+}
+
+.calp-legend-hint {
+  margin-left: auto;
+  opacity: 0.8;
+}
+
+/* ---------- Telemetry ---------------------------------------------------- */
+
+.calp-telemetry {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--calp-tone) 7%, transparent), transparent 70%),
+    var(--surface);
+  border-color: color-mix(in srgb, var(--calp-tone) 28%, var(--border));
+  transition: border-color 0.2s;
+}
+
+.calp-telemetry-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.calp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--calp-tone) 15%, transparent);
+  border-radius: 999px;
+  color: var(--calp-tone);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-badge-dot {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.calp-telemetry[data-tone="danger"] .calp-badge-dot,
+.calp-telemetry[data-tone="warn"] .calp-badge-dot {
+  animation: calp-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes calp-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--calp-tone) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+.calp-telemetry-detail {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-due-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+}
+
+.calp-due-text {
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-due-text.is-empty {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.calp-due-time {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.calp-timeline {
+  margin-top: 14px;
+}
+
+.calp-timeline-track {
+  position: relative;
+  height: 6px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.calp-timeline-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  min-width: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--calp-tone) 55%, transparent),
+    var(--calp-tone)
+  );
+  border-radius: 999px;
+  transition: width 0.4s var(--calp-ease);
+}
+
+.calp-timeline-knob {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  background: var(--surface);
+  border: 2.5px solid var(--calp-tone);
+  border-radius: 50%;
+  transition: left 0.4s var(--calp-ease);
+}
+
+.calp-timeline-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calp-timeline-caption {
+  color: var(--text);
+  font-weight: 500;
+  text-align: center;
+}
+
+.calp-timeline-empty {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--calp-radius-sm);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ---------- Controls ----------------------------------------------------- */
+
+.calp-controls {
+  display: grid;
+  gap: 14px;
+}
+
+.calp-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.calp-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.calp-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.calp-label-aside {
+  margin-left: auto;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+.calp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.calp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s,
+    transform 0.15s var(--calp-ease);
+}
+
+.calp-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+}
+
+.calp-chip:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.calp .calp-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.calp-chip:disabled {
+  opacity: 0.45;
+}
+
+.calp .calp-chip.is-clear {
+  background: transparent;
+  color: var(--muted);
+}
+
+.calp .calp-chip.is-clear:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  color: var(--danger);
+}
+
+.calp-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--calp-radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.calp-input:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.calp .calp-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.calp-input:disabled {
+  opacity: 0.5;
+}
+
+.calp-time-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.calp-input-time {
+  width: 112px;
+  flex: none;
+}
+
+.calp-notes {
+  height: auto;
+  min-height: 84px;
+  padding: 8px 10px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.calp-notes::placeholder {
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+/* ---------- Priority ----------------------------------------------------- */
+
+.calp-priority {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.calp-priority-btn,
+.calp-priority-dot {
+  --calp-pri: var(--muted);
+}
+
+.calp-priority-btn[data-priority="medium"],
+.calp-priority-dot[data-priority="medium"] {
+  --calp-pri: var(--accent);
+}
+.calp-priority-btn[data-priority="high"],
+.calp-priority-dot[data-priority="high"] {
+  --calp-pri: var(--warn);
+}
+.calp-priority-btn[data-priority="urgent"],
+.calp-priority-dot[data-priority="urgent"] {
+  --calp-pri: var(--danger);
+}
+
+.calp-priority-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--calp-radius-sm);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+
+.calp-priority-btn:hover {
+  border-color: color-mix(in srgb, var(--calp-pri) 55%, var(--border));
+}
+
+.calp .calp-priority-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--calp-pri) 15%, transparent);
+  border-color: color-mix(in srgb, var(--calp-pri) 65%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.calp-priority-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--calp-pri);
+  border-radius: 50%;
+}
+
+.calp-priority-dot[data-priority="urgent"] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--calp-pri) 22%, transparent);
+}
+
+/* ---------- Board preview ------------------------------------------------ */
+
+.calp-preview {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.calp-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.calp-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 22px;
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--calp-tone) 13%, transparent);
+  border-radius: 999px;
+  color: var(--calp-tone);
+  font-size: 11.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.calp-preview[data-tone="muted"] .calp-preview-chip {
+  background: var(--surface-2);
+}
+
+.calp-preview-time {
+  opacity: 0.75;
+  font-weight: 400;
+}
+
+.calp-preview-bar {
+  height: 3px;
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.calp-preview-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--calp-tone);
+  border-radius: 999px;
+}
+
+/* ---------- Motion preferences ------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .calp *,
+  .calp *::before,
+  .calp *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
