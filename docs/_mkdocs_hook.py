@@ -24,6 +24,8 @@ VIRTUAL_DOCS: dict[str, str] = {
     "bots/cron/architecture.md": "docs/bots-cron-architecture.md",
     "bots/github-pr/index.md": "src/bots/github_pr/README.md",
     "bots/github-pr/architecture.md": "docs/bots-github-pr-architecture.md",
+    "bots/pgit/index.md": "src/bots/pgit/README.md",
+    "bots/pgit/architecture.md": "docs/bots-pgit-architecture.md",
     "hooks/index.md": "src/hooks/README.md",
     "hooks/artifacts-hook/index.md": "src/hooks/artifacts_hook/README.md",
     "hooks/report-hook/index.md": "src/hooks/report_hook/README.md",
