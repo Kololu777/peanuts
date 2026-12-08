@@ -18,6 +18,7 @@
 | **Local CI** | `peanuts-skill-local-ci` | ハードニング済み Docker / `act` / VM（ローカル・GCP）で隔離 CI 実行＋GitHub Commit Status 書き戻しを行う CLI ＋ `local-ci-run` スキル | [Local CI ガイド](local_ci/README.md) | [Local CI 設計書](../../docs/skills-local-ci-architecture.md) |
 | **Sweeper** | `swep` / `peanuts-sweeper` | BYOT 静的解析タスクランナー兼 Unified Output Converter（`peanuts.sweeper.v1`） | [Sweeper ガイド](sweeper/README.md) | - |
 | **Tester** | `pter` / `peanuts-tester` | BYOT テスト＆カバレッジ実行ランナー兼 Unified Output Converter（`pytest` / Cobertura XML / LCOV / Vitest / Cargo、`--diff`・ベースライン比較対応） | [Tester ガイド](tester/README.md) | - |
+| **Polisher** | `plsh` / `peanuts-skill-polish` | AST 参照ロック＋軽量モデル並列 Scout（`agy` サブスク）で 1 ファイル完結の細かな荒さを Hunk 検証付き自動修正＆上位エスカレーションする CLI ＋ `code-polish` スキル | [Polisher ガイド](polisher/README.md) | [Polisher 設計書](../../docs/skills-polisher-architecture.md) |
 
 ---
 

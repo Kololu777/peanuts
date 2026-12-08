@@ -89,6 +89,7 @@ flowchart TB
 | **Skills** | `peanuts-skill-dead-code` | `skills.dead_code` | — | — |
 | **Skills** | `peanuts-skill-gh-ci` | `skills.gh_ci` | `BUILDKITE_API_TOKEN`（任意） | — |
 | **Skills** | `peanuts-skill-local-ci` | `skills.local_ci` | `PEANUTS_LOCAL_CI_CONFIG`（任意） | — |
+| **Skills** | `peanuts-skill-polish` (`plsh`) | `skills.polisher` | — | — |
 
 > **後方互換エイリアス**:
 > 旧ディレクトリ構成（`src/tools/`）からの移行互換として、`peanuts-tool-report-hook`・`peanuts-tool-report-skill`・`peanuts-tool-dead-code` も引き続き `pyproject.toml` に定義されています。新規設定では上記の正式コマンドを使用してください。
@@ -134,3 +135,4 @@ Peanuts は `claude`（Claude Code CLI）・`codex`（OpenAI Codex CLI）・`agy
   - [Dead Code 設計書](skills-dead-code-architecture.md)
   - [GH CI Check 設計書](skills-gh-ci-architecture.md)
   - [Local / Self-Hosted CI 設計書](skills-local-ci-architecture.md)
+  - [Polisher 設計書](skills-polisher-architecture.md)
