@@ -15,7 +15,7 @@ flowchart TB
     subgraph MICRO["完全独立マイクロサービス群 (Python 3.11+ 標準ライブラリのみ)"]
         BOTS["Bots (常駐・イベント駆動)\npeanuts-bot-cron\npeanuts-bot-github-pr"]
         HOOKS["Hooks (ライフサイクル割込)\npeanuts-hook-artifacts\npeanuts-hook-report"]
-        SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci\npter (peanuts-tester)\nswep (peanuts-sweeper)"]
+        SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci\nplsh (peanuts-polisher)\npter (peanuts-tester)\nswep (peanuts-sweeper)"]
     end
 
     CLIS["AI エージェント CLI\nClaude Code (claude) / Codex (codex) / Antigravity (agy)"]
@@ -44,6 +44,7 @@ Peanuts は必要なコンポーネントだけを選んで導入できます。
 | ハードニング済み Docker / VM（ローカル・GCP）で安全にローカル＆Self-Hosted CI を回し GitHub PR へ結果を返したい | **Local CI** | `peanuts-skill-local-ci` | [ガイド](src/skills/local_ci/README.md) | [設計書](docs/skills-local-ci-architecture.md) |
 | Pytest / Vitest / Cargo のテスト＆カバレッジ（JUnit / Cobertura / LCOV）を統一フォーマット・PR Markdown・ベースライン差分で集計したい | **Tester** | `pter` / `peanuts-tester` | [ガイド](src/skills/tester/README.md) | - |
 | Python / TS・JS / Rust の lint・型チェック・フォーマットを BYOT 統一出力で一括検証したい | **Sweeper** | `swep` / `peanuts-sweeper` | [ガイド](src/skills/sweeper/README.md) | - |
+| Python ファイル内の細かな荒さ（単一呼び出し補助関数・同一出力のスマート記法）を AST ＋ 軽量モデル並列で自動整理＆エスカレーションしたい | **Polisher** | `plsh` / `peanuts-skill-polish` | [ガイド](src/skills/polisher/README.md) | [設計書](docs/skills-polisher-architecture.md) |
 | 作業報告書や設計図解のスタンドアロン HTML の保存先を全 AI CLI で自動統一したい | **Artifacts Hook** | `peanuts-hook-artifacts` | [ガイド](src/hooks/artifacts_hook/README.md) | [全体設計](docs/overview-architecture.md) |
 
 ---

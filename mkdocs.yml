@@ -98,3 +98,6 @@ nav:
       - Local / Self-Hosted CI:
           - ガイド: skills/local-ci/index.md
           - 設計書: skills/local-ci/architecture.md
+      - Polisher:
+          - ガイド: skills/polisher/index.md
+          - 設計書: skills/polisher/architecture.md

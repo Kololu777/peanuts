@@ -37,6 +37,8 @@ VIRTUAL_DOCS: dict[str, str] = {
     "skills/gh-ci/architecture.md": "docs/skills-gh-ci-architecture.md",
     "skills/local-ci/index.md": "src/skills/local_ci/README.md",
     "skills/local-ci/architecture.md": "docs/skills-local-ci-architecture.md",
+    "skills/polisher/index.md": "src/skills/polisher/README.md",
+    "skills/polisher/architecture.md": "docs/skills-polisher-architecture.md",
 }
 
 REAL_TO_VIRTUAL: dict[Path, str] = {(REPO_ROOT / real_rel).resolve(): virt for virt, real_rel in VIRTUAL_DOCS.items()}
