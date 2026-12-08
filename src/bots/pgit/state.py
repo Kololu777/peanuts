@@ -411,24 +411,37 @@ class PGitStateStore:
         superseded: list[RunRecord] = []
         try:
             conn.execute("BEGIN IMMEDIATE")
-            rows = conn.execute(
-                """
-                SELECT * FROM runs
-                WHERE repo_root = ? AND branch = ? AND run_id != ? AND status IN ('queued', 'running')
-                """,
-                (norm_root, branch, keep_run_id),
-            ).fetchall()
+            keep_row = conn.execute("SELECT rowid FROM runs WHERE run_id = ?", (keep_run_id,)).fetchone()
+            keep_rowid = int(keep_row["rowid"]) if keep_row is not None else None
+            if keep_rowid is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM runs
+                    WHERE repo_root = ? AND branch = ? AND rowid < ? AND status IN ('queued', 'running')
+                    """,
+                    (norm_root, branch, keep_rowid),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM runs
+                    WHERE repo_root = ? AND branch = ? AND run_id != ? AND status IN ('queued', 'running')
+                    """,
+                    (norm_root, branch, keep_run_id),
+                ).fetchall()
             for row in rows:
                 superseded.append(_row_to_run(row))
             if superseded:
+                ids = [r.run_id for r in superseded]
+                ph = ", ".join("?" for _ in ids)
                 conn.execute(
-                    """
+                    f"""
                     UPDATE runs
                     SET status = 'superseded', phase = 'done', outcome = 'superseded',
                         updated_at = ?, finished_at = ?
-                    WHERE repo_root = ? AND branch = ? AND run_id != ? AND status IN ('queued', 'running')
+                    WHERE run_id IN ({ph}) AND status IN ('queued', 'running')
                     """,
-                    (now, now, norm_root, branch, keep_run_id),
+                    [now, now, *ids],
                 )
             conn.execute("COMMIT")
         except BaseException:
@@ -599,6 +612,7 @@ class PGitStateStore:
         self,
         *,
         caller_session_id: str | None = None,
+        unaddressed_only: bool = False,
         repo_root: Path | str | None = None,
         kinds: tuple[InboxKind, ...] | None = None,
         unconsumed_only: bool = True,
@@ -609,7 +623,9 @@ class PGitStateStore:
         params: list[object] = []
         if unconsumed_only:
             clauses.append("consumed = 0")
-        if caller_session_id:
+        if unaddressed_only:
+            clauses.append("caller_session_id = ''")
+        elif caller_session_id:
             clauses.append("caller_session_id = ?")
             params.append(caller_session_id)
         if repo_root is not None:

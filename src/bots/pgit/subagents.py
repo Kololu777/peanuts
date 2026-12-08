@@ -387,9 +387,12 @@ def create_default_llm_executor(
             writable=writable,
             binary=binary,
         )
-        rc, out, err = run_fn(cmd, cwd, timeout)
-        if rc != 0 and not out.strip():
-            raise SubagentError(f"{provider} sub-agent exited with code {rc}: {err.strip()}")
+        try:
+            rc, out, err = run_fn(cmd, cwd, timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SubagentError(f"{provider} sub-agent execution failed: {exc}") from exc
+        if rc != 0:
+            raise SubagentError(f"{provider} sub-agent exited with code {rc}: {err.strip() or out.strip()[:200]}")
         return extract_agent_text(provider, out)
 
     return _execute
@@ -427,7 +430,7 @@ def run_local_review(
     raw = executor(spec, prompt, cwd, False, timeout)
     parsed = extract_json_object(raw)
     if parsed is None:
-        return LocalReviewResult(verdict="approve", summary=raw.strip()[:300] or "ローカルレビュー完了", findings=())
+        raise SubagentError("Local review sub-agent returned non-JSON output")
 
     findings: list[LocalFinding] = []
     raw_list = parsed.get("findings")

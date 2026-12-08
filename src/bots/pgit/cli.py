@@ -124,6 +124,34 @@ def split_pgit_push_args(
     return git_args, config_path, role_override, llm_override, caller_override, no_agent, wait_fg
 
 
+def _is_non_publishing_push(git_args: Sequence[str]) -> bool:
+    """Return True for dry-run, delete, or tag-only `git push` invocations."""
+    skip_next = False
+    flags_with_value = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+    positional: list[str] = []
+    for tok in git_args:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--":
+            continue
+        if tok in flags_with_value:
+            skip_next = True
+            continue
+        if tok in ("-n", "--dry-run", "-d", "--delete", "--tags", "--mirror"):
+            return True
+        if tok.startswith("--delete=") or tok.startswith("--dry-run="):
+            return True
+        if not tok.startswith("-"):
+            positional.append(tok)
+    if len(positional) >= 2:
+        for refspec in positional[1:]:
+            cleaned = refspec.lstrip("+")
+            if cleaned.startswith(":") or cleaned.startswith("refs/tags/") or ":refs/tags/" in cleaned:
+                return True
+    return False
+
+
 def _default_spawn_detached_worker(
     run_id: str,
     config_path: Path | None,
@@ -132,7 +160,7 @@ def _default_spawn_detached_worker(
     log_path: Path,
 ) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-m", "bots.pgit", "agent", "_run-worker", "--run-id", run_id]
+    cmd = [sys.executable, "-P", "-m", "bots.pgit", "agent", "_run-worker", "--run-id", run_id]
     if config_path is not None:
         cmd.extend(["-c", str(config_path)])
     if role_override is not None:
@@ -140,9 +168,13 @@ def _default_spawn_detached_worker(
     if llm_override is not None:
         cmd.extend(["--llm", llm_override.to_shorthand()])
 
+    child_env = dict(os.environ)
+    child_env["PYTHONSAFEPATH"] = "1"
     with log_path.open("a", encoding="utf-8") as log_fh:
         proc = subprocess.Popen(
             cmd,
+            cwd=str(log_path.parent),
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
             stderr=subprocess.STDOUT,
@@ -195,7 +227,12 @@ def handle_push_command(
     if rc != 0:
         return rc
 
-    if no_agent or env_map.get("PEANUTS_PGIT_INTERNAL") == "1" or env_map.get("PGIT_SKIP") == "1":
+    if (
+        no_agent
+        or _is_non_publishing_push(git_args)
+        or env_map.get("PEANUTS_PGIT_INTERNAL") == "1"
+        or env_map.get("PGIT_SKIP") == "1"
+    ):
         return 0
 
     try:

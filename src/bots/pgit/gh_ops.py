@@ -16,14 +16,13 @@ from bots.pgit.state import CIStateSummary, ReviewStateSummary
 GhRunner = Callable[[Sequence[str], Path, float], tuple[int, str, str]]
 
 KNOWN_REVIEW_BOT_MARKERS: tuple[str, ...] = (
+    "coderabbitai",
     "coderabbit",
-    "chatgpt-codex",
-    "codex",
+    "chatgpt-codex-connector",
     "copilot-pull-request-reviewer",
     "github-copilot",
     "gemini-code-assist",
     "qodo-merge",
-    "cursor",
 )
 
 _BOT_IN_PROGRESS_HINTS: tuple[str, ...] = (
@@ -341,7 +340,8 @@ def fetch_ci_snapshot(
     done_bot_checks: list[str] = []
 
     rc_cr, out_cr, _ = gh(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"], cwd, 25.0)
-    if rc_cr == 0 and out_cr.strip():
+    cr_ok = rc_cr == 0
+    if cr_ok and out_cr.strip():
         try:
             cr_obj = json.loads(out_cr)
         except ValueError:
@@ -360,7 +360,7 @@ def fetch_ci_snapshot(
                     str(item.get("status") or ""),
                     str(item.get("conclusion") or ""),
                 )
-                if is_review_bot_identity(name) or is_review_bot_identity(app_slug):
+                if is_review_bot_identity(app_slug) or name.lower() in ("coderabbit", "coderabbitai"):
                     if state == "pending":
                         active_bot_checks.append(name)
                     else:
@@ -375,7 +375,8 @@ def fetch_ci_snapshot(
                     by_name[name] = CICheckEntry(name=name, state=state, url=html_url, log_excerpt=excerpt)
 
     rc_st, out_st, _ = gh(["api", f"repos/{repo}/commits/{sha}/status"], cwd, 25.0)
-    if rc_st == 0 and out_st.strip():
+    st_ok = rc_st == 0
+    if st_ok and out_st.strip():
         try:
             st_obj = json.loads(out_st)
         except ValueError:
@@ -395,7 +396,7 @@ def fetch_ci_snapshot(
                     mapped = "failing"
                 else:
                     mapped = "pending"
-                if is_review_bot_identity(ctx):
+                if ctx.lower() in ("coderabbit", "coderabbitai") or is_review_bot_identity(ctx):
                     if mapped == "pending":
                         active_bot_checks.append(ctx)
                     else:
@@ -409,8 +410,10 @@ def fetch_ci_snapshot(
                     )
 
     entries = tuple(sorted(by_name.values(), key=lambda e: e.name))
-    if not entries:
-        overall: CIStateSummary = "none"
+    if not cr_ok or not st_ok:
+        overall: CIStateSummary = "failing" if any(e.state == "failing" for e in entries) else "pending"
+    elif not entries:
+        overall = "none"
     elif any(e.state == "failing" for e in entries):
         overall = "failing"
     elif any(e.state == "pending" for e in entries):

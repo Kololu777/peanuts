@@ -74,27 +74,34 @@ def passthrough_git(git_args: Sequence[str], *, cwd: Path | None = None) -> int:
     return int(completed.returncode)
 
 
-def parse_github_repo_from_remote_url(remote_url: str) -> str:
-    """Extract `owner/repo` from SSH or HTTPS Git remote URLs (returns `''` if unparseable)."""
+def parse_github_repo_from_remote_url(remote_url: str, *, allowed_host: str | None = None) -> str:
+    """Extract `owner/repo` from GitHub SSH or HTTPS remote URLs (returns `''` for non-GitHub hosts)."""
     cleaned = remote_url.strip()
     if not cleaned:
         return ""
 
+    expected_host = (allowed_host or os.environ.get("GH_HOST") or "github.com").strip().lower()
+    host = ""
     owner = ""
     repo = ""
     scp_match = _SCP_REMOTE_RE.match(cleaned)
     if scp_match and "://" not in cleaned:
+        host = scp_match.group(1).strip().lower()
         parts = scp_match.group(2).strip("/").split("/")
         if len(parts) == 2:
             owner, repo = parts[0], parts[1]
     elif "://" in cleaned:
         try:
             parsed = urllib.parse.urlsplit(cleaned)
+            host = (parsed.hostname or "").strip().lower()
             segs = [p for p in parsed.path.strip("/").split("/") if p]
             if len(segs) >= 2:
                 owner, repo = segs[-2], segs[-1]
         except ValueError:
             return ""
+
+    if host != expected_host:
+        return ""
 
     repo = repo.removesuffix(".git")
     if (
@@ -109,10 +116,10 @@ def parse_github_repo_from_remote_url(remote_url: str) -> str:
     return ""
 
 
-def _infer_remote_and_branch_from_push_args(
+def _infer_remote_src_and_branch_from_push_args(
     push_args: Sequence[str],
     current_branch: str,
-) -> tuple[str | None, str]:
+) -> tuple[str | None, str, str]:
     positional: list[str] = []
     skip_next = False
     flags_with_value = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
@@ -130,23 +137,29 @@ def _infer_remote_and_branch_from_push_args(
         positional.append(tok)
 
     remote = positional[0] if positional else None
+    src_ref = "HEAD"
     target_branch = current_branch
     if len(positional) >= 2:
         refspec = positional[1].lstrip("+")
         if ":" in refspec:
-            _, dst = refspec.split(":", 1)
+            src_part, dst = refspec.split(":", 1)
+            if src_part.strip():
+                src_ref = src_part.strip()
             dst_clean = dst.removeprefix("refs/heads/").strip()
             if dst_clean:
                 target_branch = dst_clean
         else:
-            src_clean = refspec.removeprefix("refs/heads/").strip()
-            if src_clean and src_clean != "HEAD":
-                target_branch = src_clean
-    return remote, target_branch
+            src_clean = refspec.strip()
+            if src_clean:
+                src_ref = src_clean
+            branch_clean = src_clean.removeprefix("refs/heads/")
+            if branch_clean and branch_clean != "HEAD":
+                target_branch = branch_clean
+    return remote, src_ref, target_branch
 
 
 def inspect_repo_context(cwd: Path, push_args: Sequence[str] = ()) -> GitPushContext:
-    """Resolve `repo_root`, `remote`, `branch`, `head_sha`, and `github_repo` for `cwd`."""
+    """Resolve `repo_root`, push `remote`, target `branch`, pushed `head_sha`, and `github_repo`."""
     top = _run_git(["rev-parse", "--show-toplevel"], cwd=cwd)
     if top.returncode != 0 or not top.stdout.strip():
         raise GitWorktreeError(f"Not inside a git working tree: {cwd}")
@@ -155,26 +168,34 @@ def inspect_repo_context(cwd: Path, push_args: Sequence[str] = ()) -> GitPushCon
     br = _run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_root)
     current_branch = br.stdout.strip() if br.returncode == 0 else ""
 
-    sha_res = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
+    arg_remote, src_ref, target_branch = _infer_remote_src_and_branch_from_push_args(push_args, current_branch)
+    sha_res = _run_git(["rev-parse", "--verify", f"{src_ref}^{{commit}}"], cwd=repo_root)
     if sha_res.returncode != 0 or not sha_res.stdout.strip():
-        raise GitWorktreeError("Could not resolve HEAD commit SHA")
+        raise GitWorktreeError(f"Could not resolve pushed commit SHA for {src_ref!r}")
     head_sha = sha_res.stdout.strip()
 
-    arg_remote, target_branch = _infer_remote_and_branch_from_push_args(push_args, current_branch)
     remote = arg_remote or ""
     if not remote and current_branch:
-        cfg_rem = _run_git(["config", "--get", f"branch.{current_branch}.remote"], cwd=repo_root)
-        if cfg_rem.returncode == 0 and cfg_rem.stdout.strip():
-            remote = cfg_rem.stdout.strip()
+        for cfg_key in (
+            f"branch.{current_branch}.pushRemote",
+            "remote.pushDefault",
+            f"branch.{current_branch}.remote",
+        ):
+            cfg_rem = _run_git(["config", "--get", cfg_key], cwd=repo_root)
+            if cfg_rem.returncode == 0 and cfg_rem.stdout.strip():
+                remote = cfg_rem.stdout.strip()
+                break
     if not remote:
-        remote = "origin"
+        cfg_def = _run_git(["config", "--get", "remote.pushDefault"], cwd=repo_root)
+        remote = cfg_def.stdout.strip() if cfg_def.returncode == 0 and cfg_def.stdout.strip() else "origin"
 
-    url_res = _run_git(["remote", "get-url", remote], cwd=repo_root)
+    url_res = _run_git(["remote", "get-url", "--push", remote], cwd=repo_root)
+    if url_res.returncode != 0:
+        url_res = _run_git(["remote", "get-url", remote], cwd=repo_root)
     remote_url = url_res.stdout.strip() if url_res.returncode == 0 else ""
     if "://" in remote_url or "@" in remote_url or ":" in remote_url:
         github_repo = parse_github_repo_from_remote_url(remote_url)
     else:
-        # Handle Case where push arg passed direct URL instead of remote alias
         github_repo = parse_github_repo_from_remote_url(remote)
 
     return GitPushContext(
@@ -287,13 +308,25 @@ def isolated_worktree(repo_root: Path, sha: str, worktrees_root: Path, run_id: s
         _run_git(["worktree", "prune"], cwd=repo_root)
 
 
-def extract_worktree_patch(wt_path: Path) -> str:
-    """Capture all edits (including newly created files) inside `wt_path` as a unified `git apply` patch."""
+def extract_worktree_patch_bytes(wt_path: Path) -> bytes:
+    """Capture byte-exact edits (including untracked files, CRLF, and binary diffs) inside `wt_path`."""
     _run_git(["add", "-N", "."], cwd=wt_path)
-    diff_res = _run_git(["diff", "--binary", "HEAD"], cwd=wt_path)
+    diff_res = subprocess.run(
+        ["git", "diff", "--binary", "HEAD"],
+        cwd=str(wt_path),
+        capture_output=True,
+        timeout=60.0,
+        check=False,
+    )
     if diff_res.returncode != 0:
-        raise GitWorktreeError(f"Failed to extract diff from isolated worktree: {diff_res.stderr.strip()}")
+        err_txt = diff_res.stderr.decode("utf-8", errors="replace").strip()
+        raise GitWorktreeError(f"Failed to extract diff from isolated worktree: {err_txt}")
     return diff_res.stdout
+
+
+def extract_worktree_patch(wt_path: Path) -> str:
+    """Capture all edits inside `wt_path` decoded as UTF-8 text."""
+    return extract_worktree_patch_bytes(wt_path).decode("utf-8", errors="replace")
 
 
 def commit_and_push_from_worktree(

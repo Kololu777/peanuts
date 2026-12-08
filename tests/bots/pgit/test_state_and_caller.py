@@ -103,13 +103,32 @@ def test_deliver_to_caller_avoids_concurrent_resume_when_tui_alive(tmp_path: Pat
     assert invoked == []
     assert len(store.list_inbox(caller_session_id="conv-live", unconsumed_only=True)) == 1
 
-    # Exited caller (`caller_pid=None`) -> invokes `--resume` and marks inbox item consumed
+    # Unknown caller PID (`caller_pid=None`) in `auto` mode -> stays in inbox to avoid concurrent resume
+    res_unknown_pid = deliver_to_caller(
+        store,
+        run_id="pg-unknown-pid",
+        caller_provider="claude",
+        caller_session_id="sess-unknown",
+        caller_pid=None,
+        repo_root=repo,
+        branch="feat/unknown",
+        sha="d" * 40,
+        kind="action_needed",
+        title="Review findings",
+        body_markdown="Check edge case",
+        mode="auto",
+        resume_runner=fake_resume,
+    )
+    assert res_unknown_pid.method == "inbox_only"
+    assert invoked == []
+
+    # Exited caller (`caller_pid=999_999_999`) -> invokes `--resume` and marks inbox item consumed
     res_exited = deliver_to_caller(
         store,
         run_id="pg-exited-1",
         caller_provider="claude",
         caller_session_id="sess-done",
-        caller_pid=None,
+        caller_pid=999_999_999,
         repo_root=repo,
         branch="feat/done",
         sha="b" * 40,
@@ -125,7 +144,7 @@ def test_deliver_to_caller_avoids_concurrent_resume_when_tui_alive(tmp_path: Pat
     assert store.list_inbox(caller_session_id="sess-done", unconsumed_only=True) == []
 
 
-def test_stop_hook_injection_and_loop_guard(tmp_path: Path) -> None:
+def test_stop_hook_injection_session_isolation_and_loop_guard(tmp_path: Path) -> None:
     store = PGitStateStore(tmp_path / "state")
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -143,6 +162,20 @@ def test_stop_hook_injection_and_loop_guard(tmp_path: Path) -> None:
         patch_path="/tmp/fix.patch",
     )
 
+    # Another session B in the same repo must NOT consume session A's message
+    other_sess = handle_stop_hook(
+        json.dumps(
+            {
+                "conversationId": "conv-agy-2",
+                "cwd": str(repo),
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+            }
+        ),
+        store,
+    )
+    assert other_sess == {}
+
     # Loop guard active -> must return empty `{}` without consuming
     guarded = handle_stop_hook(
         json.dumps({"conversationId": "conv-agy-1", "continuationActive": True}),
@@ -150,7 +183,7 @@ def test_stop_hook_injection_and_loop_guard(tmp_path: Path) -> None:
     )
     assert guarded == {}
 
-    # Normal Stop on `agy` -> returns `decision: "continue"` and consumes item
+    # Normal Stop on `agy` session A -> returns `decision: "continue"` and consumes item
     fired = handle_stop_hook(
         json.dumps({"conversationId": "conv-agy-1", "continuationActive": False, "terminationReason": "NO_TOOL_CALL"}),
         store,
@@ -158,3 +191,23 @@ def test_stop_hook_injection_and_loop_guard(tmp_path: Path) -> None:
     assert fired.get("decision") == "continue"
     assert "pgit agent apply pg-stop-1" in str(fired.get("reason"))
     assert handle_stop_hook(json.dumps({"conversationId": "conv-agy-1"}), store) == {}
+
+
+def test_older_worker_cannot_supersede_newer_run(tmp_path: Path) -> None:
+    store = PGitStateStore(tmp_path / "state")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    older = store.create_run(repo_root=repo, branch="feat/race", sha="1" * 40, role="messenger", llm_spec="agy@low")
+    newer = store.create_run(repo_root=repo, branch="feat/race", sha="2" * 40, role="messenger", llm_spec="agy@low")
+
+    # If `older` starts late and calls `supersede_older_runs(keep_run_id=older.run_id)`, `newer` must NOT be superseded
+    superseded = store.supersede_older_runs(
+        repo_root=repo,
+        branch="feat/race",
+        keep_run_id=older.run_id,
+        terminate_processes=False,
+    )
+    assert superseded == []
+    reloaded_newer = store.get_run(newer.run_id)
+    assert reloaded_newer is not None and reloaded_newer.status == "queued"

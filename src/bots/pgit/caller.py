@@ -236,8 +236,6 @@ def _discover_agy_session(cwd: Path, home: Path) -> tuple[str, Path | None]:
             continue
         if target_cwd in chunk:
             return conv_id, log_file
-    if recent_logs:
-        return recent_logs[0][1], recent_logs[0][2]
     return "", None
 
 
@@ -397,11 +395,12 @@ def deliver_to_caller(
             detail="stored in inbox (caller session_id unknown)",
         )
 
-    if mode == "auto" and is_pid_alive(caller_pid):
+    if mode == "auto" and (caller_pid is None or is_pid_alive(caller_pid)):
+        reason = "caller PID unknown" if caller_pid is None else f"caller TUI pid {caller_pid} still active"
         return CallerDeliveryResult(
             inbox_message=msg,
             method="inbox_only",
-            detail=f"stored in inbox (caller TUI pid {caller_pid} still active; avoiding concurrent resume)",
+            detail=f"stored in inbox ({reason}; avoiding concurrent resume)",
         )
 
     binary = shutil.which(caller_provider)
@@ -498,6 +497,7 @@ def handle_stop_hook(
     if not messages and cwd_path is not None:
         messages = store.list_inbox(
             repo_root=cwd_path,
+            unaddressed_only=bool(session_id),
             kinds=("action_needed", "patch_ready"),
             unconsumed_only=True,
             consume=True,

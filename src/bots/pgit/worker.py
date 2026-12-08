@@ -32,7 +32,7 @@ from bots.pgit.git_worktree import (
     collect_diff_context,
     commit_and_push_from_worktree,
     detect_pr_triggered_workflows,
-    extract_worktree_patch,
+    extract_worktree_patch_bytes,
     isolated_worktree,
     resolve_base_ref,
 )
@@ -104,6 +104,8 @@ def _combine_review_status(gh_rev: GitHubReviewSnapshot, local_rev: LocalReviewR
     has_local_blocking = local_rev is not None and bool(local_rev.blocking_findings())
     if gh_rev.overall == "findings" or has_local_blocking:
         return "findings"
+    if gh_rev.overall == "pending":
+        return "pending"
     if gh_rev.overall == "approved" or (local_rev is not None and local_rev.verdict == "approve"):
         return "approved"
     return "none"
@@ -273,10 +275,12 @@ def run_pgit_worker(
             store.update_run(run_id, ci_status=ci_snap.overall, review_status=combined_rev_status)
 
             ci_failed = ci_snap.overall == "failing"
+            ci_pending_timeout = ci_snap.overall == "pending"
+            rev_pending_timeout = combined_rev_status == "pending"
             has_findings = combined_rev_status == "findings"
 
-            # Happy Path: CI passed (or none) AND no actionable review findings
-            if not ci_failed and not has_findings:
+            # Happy Path: CI passed (or none), review settled, AND no actionable review findings
+            if not ci_failed and not ci_pending_timeout and not rev_pending_timeout and not has_findings:
                 store.update_run(run_id, phase="publishing_pr")
                 ci_desc = _describe_ci(ci_snap)
                 rev_desc = _describe_reviews(gh_rev, local_rev)
@@ -355,9 +359,13 @@ def run_pgit_worker(
                 _emit_notifications(config, policy, final_rec, succeeded=True)
                 return final_rec
 
-            # Failure / Findings Path: select configured action
-            chosen_action: ActionKind = policy.on_ci_fail if ci_failed else policy.on_review
-            escalation_note = ""
+            # Failure / Findings / Timeout Path: select configured action
+            if ci_pending_timeout or rev_pending_timeout:
+                chosen_action: ActionKind = "report"
+                escalation_note = "> CI またはレビュー待機がタイムアウト（未完了 `pending`）したため、Ready 昇格を見送り元の Agent へ通知します。\n\n"
+            else:
+                chosen_action = policy.on_ci_fail if ci_failed else policy.on_review
+                escalation_note = ""
             if chosen_action == "autofix" and current_round >= policy.max_autofix_rounds:
                 chosen_action = "report"
                 escalation_note = (
@@ -447,10 +455,10 @@ def run_pgit_worker(
                             timeout=policy.agent_timeout_seconds,
                             executor=executor,
                         )
-                        patch_text = extract_worktree_patch(wt)
-                        if patch_text.strip():
+                        patch_bytes = extract_worktree_patch_bytes(wt)
+                        if patch_bytes.strip():
                             patch_file = run_dir / "fix.patch"
-                            patch_file.write_text(patch_text, encoding="utf-8")
+                            patch_file.write_bytes(patch_bytes)
                             full_summary = (
                                 f"{full_summary}\n\n### 提案パッチ (`fix.patch`)\n"
                                 f"{fix_out.summary}\n\n"

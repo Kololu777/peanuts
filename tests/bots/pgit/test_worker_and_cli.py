@@ -9,6 +9,7 @@ from pathlib import Path
 
 from bots.pgit.cli import handle_push_command, main, split_pgit_push_args
 from bots.pgit.config import LLMSpec, PGitConfig, parse_config_dict
+from bots.pgit.git_worktree import parse_github_repo_from_remote_url
 from bots.pgit.state import PGitStateStore
 from bots.pgit.worker import run_pgit_worker
 
@@ -412,6 +413,7 @@ def test_worker_autopilot_escalates_to_caller_at_max_rounds(tmp_path: Path) -> N
         max_rounds=1,
         caller_provider="agy",
         caller_session_id="conv-escalate",
+        caller_pid=999_999_999,
     )
 
     def always_failing_gh(args: Sequence[str], _cwd: Path, _t: float) -> tuple[int, str, str]:
@@ -456,3 +458,27 @@ def test_worker_autopilot_escalates_to_caller_at_max_rounds(tmp_path: Path) -> N
     assert done.round == 1
     assert "max_autofix_rounds = 1" in done.summary_markdown
     assert len(resumed_calls) == 1
+
+
+def test_non_github_host_and_non_publishing_pushes_skipped(tmp_path: Path) -> None:
+    assert parse_github_repo_from_remote_url("git@github.com:Kololu777/peanuts.git") == "Kololu777/peanuts"
+    assert parse_github_repo_from_remote_url("https://github.com/Kololu777/peanuts.git") == "Kololu777/peanuts"
+    assert parse_github_repo_from_remote_url("git@git.in.ai-tr.co.jp:team/project.git") == ""
+    assert parse_github_repo_from_remote_url("https://gitlab.example.com/team/project.git") == ""
+
+    repo, _ = _setup_git_repo_with_bare_remote(tmp_path)
+    spawned: list[str] = []
+    for push_flags in (
+        ["--dry-run", "origin", "feat/calc"],
+        ["origin", "--delete", "feat/calc"],
+        ["origin", ":feat/calc"],
+    ):
+        rc = handle_push_command(
+            push_flags,
+            cwd=repo,
+            environ={"PGIT_STATE_DIR": str(tmp_path / "state")},
+            git_runner=lambda _a, _d: 0,
+            spawner=lambda rid, _c, _r, _l, _lp: spawned.append(rid) or 123,
+        )
+        assert rc == 0
+    assert spawned == []
