@@ -13,7 +13,7 @@ flowchart TB
     end
 
     subgraph MICRO["完全独立マイクロサービス群 (Python 3.11+ 標準ライブラリのみ)"]
-        BOTS["Bots (常駐・イベント駆動)\npeanuts-bot-cron\npeanuts-bot-github-pr"]
+        BOTS["Bots (常駐・イベント駆動)\npeanuts-bot-cron\npeanuts-bot-github-pr\npgit (peanuts-git)"]
         HOOKS["Hooks (ライフサイクル割込)\npeanuts-hook-artifacts\npeanuts-hook-report"]
         SKILLS["Skills (手順 + 補助 CLI)\npeanuts-skill-report\npeanuts-skill-dead-code\npeanuts-skill-gh-ci\npeanuts-skill-local-ci\npter (peanuts-tester)\nswep (peanuts-sweeper)"]
     end
@@ -38,6 +38,7 @@ Peanuts は必要なコンポーネントだけを選んで導入できます。
 | 親エージェントから複数の子エージェントへ並列・再帰委譲し、Git Worktree で安全に統合したい | **Orchestrator** | `peanuts` | [ガイド](docs/orchestrator-guide.md) | [設計書](docs/architecture.md) |
 | cron 式で定期的にコマンドや AI CLI を巡回実行したい（ジョブ別メモリ付き） | **Cron Bot** | `peanuts-bot-cron` | [ガイド](src/bots/cron/README.md) | [設計書](docs/bots-cron-architecture.md) |
 | GitHub PR・レビュー・コメント・CI チェックを非ポーリングでリアルタイム監視したい | **GitHub PR Bot** | `peanuts-bot-github-pr` | [ガイド](src/bots/github_pr/README.md) | [設計書](docs/bots-github-pr-architecture.md) |
+| `git push` 後の CI 監視・CodeRabbit/Codex レビュー回収・PR 作成・修正パッチ提案／自動修正を裏の Sub-Agent に任せたい | **PGit Bot** | `pgit` / `peanuts-git` | [ガイド](src/bots/pgit/README.md) | [設計書](docs/bots-pgit-architecture.md) |
 | 大規模な作業が終わったら自動で人間向け HTML 報告書を作り、共通フォルダへ保存したい | **自動レポート化パイプライン**<br>(`report_hook` → `report_skill` ＋ `artifacts_hook`) | `peanuts-hook-report`<br>`peanuts-skill-report`<br>`peanuts-hook-artifacts` | [連携ガイド](docs/workflow-auto-report.md) | [全体設計](docs/overview-architecture.md) |
 | Python / JS・TS / Rust の未使用コード候補を収集し、誤検知を除いて安全に削除したい | **Dead Code** | `peanuts-skill-dead-code` | [ガイド](src/skills/dead_code/README.md) | [設計書](docs/skills-dead-code-architecture.md) |
 | PR の GitHub CI（Actions / Buildkite 等）のジョブ・ステップ状態と失敗ログを 1 コマンドで確認したい | **GH CI Check** | `peanuts-skill-gh-ci` | [ガイド](src/skills/gh_ci/README.md) | [設計書](docs/skills-gh-ci-architecture.md) |
