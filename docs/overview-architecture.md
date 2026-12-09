@@ -83,6 +83,7 @@ flowchart TB
 | **Bots** | `peanuts-bot-cron` | `bots.cron` | `CRON_BOT_CONFIG` | — |
 | **Bots** | `peanuts-bot-github-pr` | `bots.github_pr` | `GITHUB_PR_BOT_CONFIG` | `8787` |
 | **Bots** | `peanuts-bot-pgit` (`pgit` / `peanuts-git`) | `bots.pgit` | `PGIT_CONFIG`（任意） | — |
+| **Bots** | `peanuts-bot-rss` (`prss`) | `bots.rss` | `RSS_BOT_CONFIG`（任意） | — |
 | **Hooks** | `peanuts-hook-artifacts` | `hooks.artifacts_hook` | `PEANUTS_ARTIFACTS_CONFIG` | — |
 | **Hooks** | `peanuts-hook-report` | `hooks.report_hook` | `REPORT_HOOK_CONFIG` | — |
 | **Skills** | `peanuts-skill-report` | `skills.report_skill` | `PEANUTS_ARTIFACTS_DIR` | — |
@@ -128,6 +129,7 @@ Peanuts は `claude`（Claude Code CLI）・`codex`（OpenAI Codex CLI）・`agy
   - [Cron Bot 設計書](bots-cron-architecture.md)
   - [GitHub PR Bot 設計書](bots-github-pr-architecture.md)
   - [PGit Bot 設計書](bots-pgit-architecture.md)
+  - [RSS Bot 設計書](bots-rss-architecture.md)
 - **Hooks**:
   - [Report Hook 設計書](hooks-report-hook-architecture.md)
 - **Skills**:

@@ -29,6 +29,8 @@ peanuts-bot-github-pr = "bots.github_pr.cli:main"
 peanuts-bot-pgit = "bots.pgit.cli:main"
 peanuts-git = "bots.pgit.cli:main"
 pgit = "bots.pgit.cli:main"
+peanuts-bot-rss = "bots.rss.cli:main"
+prss = "bots.rss.cli:main"
 peanuts-hook-artifacts = "hooks.artifacts_hook.cli:main"
 peanuts-hook-report = "hooks.report_hook.cli:main"
 peanuts-skill-report = "skills.report_skill.cli:main"
@@ -64,7 +66,7 @@ docs = [
 ]
 
 [tool.hatch.build]
-artifacts = ["src/peanuts1/_web/**", "src/canban/frontend/dist/**"]
+artifacts = ["src/peanuts1/_web/**", "src/canban/frontend/dist/**", "src/bots/rss/frontend/dist/**"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/peanuts1", "src/bots", "src/hooks", "src/skills", "src/canban"]

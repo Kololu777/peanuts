@@ -81,6 +81,9 @@ nav:
       - PGit Bot (pgit):
           - ガイド: bots/pgit/index.md
           - 設計書: bots/pgit/architecture.md
+      - RSS Bot (prss):
+          - ガイド: bots/rss/index.md
+          - 設計書: bots/rss/architecture.md
   - Hooks:
       - Hooks ガイド: hooks/index.md
       - Artifacts Hook: hooks/artifacts-hook/index.md

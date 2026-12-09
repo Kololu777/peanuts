@@ -15,6 +15,7 @@
 | **Cron Bot** | `peanuts-bot-cron` | cron 式で定期的にコマンド / AI CLI を実行（ジョブ別 `MEMORY.md` 永続化付き） | [Cron Bot ガイド](cron/README.md) | [Cron Bot 設計書](../../docs/bots-cron-architecture.md) |
 | **GitHub PR Bot** | `peanuts-bot-github-pr` | GitHub の PR・レビュー・コメント・CI チェックを非ポーリングでリアルタイム監視＆自動反応 | [GitHub PR Bot ガイド](github_pr/README.md) | [GitHub PR Bot 設計書](../../docs/bots-github-pr-architecture.md) |
 | **PGit Bot** | `pgit` / `peanuts-git` | 呼び出し元 Agent を記憶する `git push` ラッパー＋裏で CI・CodeRabbit/Codex レビュー監視・PR 作成・修正を行うオンデマンド Sub-Agent | [PGit Bot ガイド](pgit/README.md) | [PGit Bot 設計書](../../docs/bots-pgit-architecture.md) |
+| **RSS Bot** | `prss` / `peanuts-bot-rss` | ローカル stdlib RSS/Atom/JSON Feed コア＋非 RSS サイト巡回を Claude Cloud / Codex Cloud（専用 GitHub PR）へ委譲するステートフル CLI（`bots/cron` 連携対応） | [RSS Bot ガイド](rss/README.md) | [RSS Bot 設計書](../../docs/bots-rss-architecture.md) |
 
 ---
 

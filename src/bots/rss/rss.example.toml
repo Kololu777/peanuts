@@ -1,0 +1,106 @@
+# Peanuts RSS & Cloud Watch Bot example configuration
+#
+# Quick start:
+#   prss init
+#   prss validate
+#   prss fetch --seed          # Initial seed (records existing items as read)
+#   prss fetch                 # Fetch new items
+#   prss cron-snippet          # Print ready-to-paste peanuts-bot-cron [[jobs]]
+
+timezone = "Asia/Tokyo"
+db_path = "~/.local/share/peanuts-rss/rss.db"
+initial_mode = "seed" # "seed" (first run marks existing read) | "emit"
+log_level = "INFO"
+
+# Optional automatic keyword-to-tag classification rules (applied on fetch/collect & `prss retag`)
+# [[tag_rules]]
+# tag = "ai"
+# keywords = ["Claude", "Codex", "LLM", "AI", "エージェント"]
+#
+# [[tag_rules]]
+# tag = "cloud"
+# keywords = ["AWS", "GCP", "Aurora", "Lambda", "Kubernetes"]
+
+# Optional global output sinks (applied to every source unless inherit_outputs = false)
+#
+# 1) Append standardized JSON events to a JSONL outbox
+# [[outputs]]
+# name = "rss-outbox"
+# type = "jsonl"
+# path = "~/.local/share/peanuts-rss/events.jsonl"
+# when = "on_new"
+# mode = "per_item" # "per_item" | "digest"
+#
+# 2) Post digest to Slack / Discord Incoming Webhook
+# [[outputs]]
+# name = "slack-digest"
+# type = "webhook"
+# url = "${SLACK_WEBHOOK_URL}"
+# when = "on_new"
+# mode = "digest"
+# [outputs.payload]
+# text = "{markdown}"
+#
+# 3) Pipe standardized event JSON via stdin to another CLI / bot (array exec only)
+# [[outputs]]
+# name = "inbox-command"
+# type = "command"
+# command = ["my-notifier", "ingest"]
+# when = "on_new"
+# mode = "per_item"
+
+# ---------------------------------------------------------------------------
+# 1) Standard RSS / Atom / JSON Feed (fetched safely by local Python stdlib core)
+# ---------------------------------------------------------------------------
+[[sources]]
+name = "python-insider"
+type = "feed"
+url = "https://feeds.feedburner.com/PythonInsider"
+tags = ["python", "release"]
+cron_hint = "*/30 * * * *"
+
+# ---------------------------------------------------------------------------
+# 2) Non-RSS site patrol via Dedicated GitHub Feed Repo PR (Claude Cloud / Codex Cloud)
+#    Run `prss cloud prompt --source favorite-sites` to print the hardened prompt
+#    for Claude Cloud Scheduled Tasks (claude.ai/code/routines) or Codex Cloud.
+# ---------------------------------------------------------------------------
+[[sources]]
+name = "favorite-sites"
+type = "cloud_watch"
+provider = "claude_cloud"
+enabled = false
+# Optional: set trigger_url + auth_token to kick off Claude Cloud via `prss cloud dispatch`.
+# Leave unset for pull-only mode (Claude Cloud runs on its own cloud schedule and opens a PR).
+# trigger_url = "${CLAUDE_ROUTINE_URL}"
+# auth_token = "${CLAUDE_ROUTINE_TOKEN}"
+github_repo = "your-user/my-rss-feeds"
+# github_token_env = "GITHUB_TOKEN"  # Omit to use GITHUB_TOKEN / GH_TOKEN or `gh api`
+pr_branch_prefix = "rss/"
+pr_label = "rss-feed"
+output_file = "feeds/favorite-sites.json"
+targets = [
+  "https://example.com/changelog",
+  "https://example.com/news",
+]
+topic = "AI developer tooling releases"
+tags = ["watch", "ai"]
+cron_hint = "0 8,18 * * *"
+
+# ---------------------------------------------------------------------------
+# 3) Non-RSS site patrol via OpenAI Codex Cloud (`codex cloud exec/status/diff`)
+#    Safely extracts ONLY `output_file` from the diff (never runs `codex cloud apply`),
+#    or set `github_repo` to collect from PRs on your dedicated feed repository.
+# ---------------------------------------------------------------------------
+[[sources]]
+name = "codex-changelog-watch"
+type = "cloud_watch"
+provider = "codex_cloud"
+enabled = false
+env_id = "${CODEX_CLOUD_ENV_ID}"
+# github_repo = "your-user/my-rss-feeds"
+output_file = "feeds/codex-changelog-watch.json"
+targets = ["https://example.com/releases"]
+include_keywords = ["release", "v1", "v2"]
+exclude_keywords = ["sponsored"]
+tags = ["watch", "release"]
+cron_hint = "0 9 * * *"
