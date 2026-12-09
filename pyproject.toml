@@ -46,6 +46,8 @@ pter = "skills.tester.cli:main"
 peanuts-skill-polish = "skills.polisher.cli:main"
 peanuts-polisher = "skills.polisher.cli:main"
 plsh = "skills.polisher.cli:main"
+peanuts-toy-vlog = "toys.vlog.cli:main"
+pvlog = "toys.vlog.cli:main"
 # Backwards-compatible aliases
 peanuts-tool-report-hook = "hooks.report_hook.cli:main"
 peanuts-tool-dead-code = "skills.dead_code.cli:main"
@@ -69,7 +71,7 @@ docs = [
 artifacts = ["src/peanuts1/_web/**", "src/canban/frontend/dist/**", "src/bots/rss/frontend/dist/**"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/peanuts1", "src/bots", "src/hooks", "src/skills", "src/canban"]
+packages = ["src/peanuts1", "src/bots", "src/hooks", "src/skills", "src/canban", "src/toys"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
